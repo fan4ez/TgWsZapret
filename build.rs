@@ -70,8 +70,13 @@ fn main() {
         let ico_path = Path::new(&out_dir).join("e_bw.ico");
         write_bw_e_ico(&ico_path);
 
+        let version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_string());
+        let manifest_version = format!("{version}.0");
+
         let manifest = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity version="@VERSION@" processorArchitecture="*" name="fan4ez.TgWsZapret" type="win32"/>
+  <description>TGWS + Zapret Launcher</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>
@@ -95,13 +100,21 @@ fn main() {
     </application>
   </compatibility>
 </assembly>
-"#;
+"#
+        .replace("@VERSION@", &manifest_version);
 
         let mut res = winres::WindowsResource::new();
         if let Some(ico_str) = ico_path.to_str() {
             res.set_icon(ico_str);
         }
-        res.set_manifest(manifest);
+        res.set_manifest(&manifest);
+        // Полные сведения о файле (вкладка «Подробно» в свойствах exe) — их отсутствие повышает риск ложных срабатываний
+        res.set("ProductName", "TGWS + Zapret Launcher");
+        res.set("FileDescription", "TGWS + Zapret Launcher");
+        res.set("InternalName", "tgwszapret");
+        res.set("OriginalFilename", "tgwszapret.exe");
+        res.set("CompanyName", "fan4ez231");
+        res.set("LegalCopyright", "Copyright (c) 2026 fan4ez231");
         if let Err(err) = res.compile() {
             eprintln!("winres warning: {err}");
         }
