@@ -48,8 +48,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows_sys::Win32::UI::Shell::{NOTIFYICONDATAW, ShellExecuteW, Shell_NotifyIconW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW,
-    GetClientRect, GetMessageW, GetSystemMetrics, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsDialogMessageW,
-    LoadCursorW, LoadIconW, MSG, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW, SendMessageW, SetCursor,
+    EnumWindows, GetClientRect, GetMessageW, GetSystemMetrics, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsDialogMessageW,
+    IsWindowVisible, LoadCursorW, LoadIconW, LoadImageW, MSG, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW, SendMessageW, SetCursor,
     SetForegroundWindow, SetWindowTextW, ShowWindow, TranslateMessage, WNDCLASSEXW,
 };
 
@@ -59,6 +59,8 @@ const TELEGRAM_CHANNEL_URL: &str = "https://t.me/fan4ez231";
 const SELF_REPO: &str = "fan4ez/TgWsZapret";
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const CONFIG_FILE_NAME: &str = "tgwszapret_config.json";
+/// Папка конфига фиксирована (путь к «общей папке» хранится внутри самого конфига, поэтому от неё не зависит).
+const CONFIG_DIR: &str = r"C:\tgwszapret";
 const TASK_NAME: &str = "TGWSZapretLauncher";
 const APP_MUTEX: &str = r"Local\TGWSZapretLauncherApp";
 const GUI_CLASS: &str = "TGWSZapretLauncherWnd";
@@ -66,18 +68,51 @@ const SETTINGS_CLASS: &str = "TGWSZapretLauncherSettings";
 const CTL_CLASS: &str = "TGWSZapretLauncherCtl";
 const USER_AGENT: &str = "tgwszapret-launcher";
 const CREATE_NO_WINDOW: u32 = 0x08000000;
-/// Сайты для проверки стратегии zapret (достаточно любого HTTP-ответа — значит, соединение не режется)
-const PROBE_URLS: [&str; 7] = [
-    "https://discord.com",
-    "https://cdn.discordapp.com",
-    "https://www.youtube.com",
-    "https://i.ytimg.com",
-    "https://soundcloud.com",
-    "https://api-v2.soundcloud.com",
-    "https://a-v2.sndcdn.com",
+/// Адреса для проверки стратегии zapret: (сервис, адрес). Достаточно любого HTTP-ответа — значит, соединение не режется.
+/// У SoundCloud проверяется не только страница, но и адреса API и потокового звука: сайт может открываться,
+/// а треки при этом не играть.
+const PROBES: [(&str, &str); 10] = [
+    ("Discord", "https://discord.com"),
+    ("Discord", "https://cdn.discordapp.com"),
+    ("YouTube", "https://www.youtube.com"),
+    ("YouTube", "https://i.ytimg.com"),
+    ("SoundCloud", "https://soundcloud.com"),
+    ("SoundCloud", "https://api-v2.soundcloud.com"),
+    ("SoundCloud", "https://a-v2.sndcdn.com"),
+    ("SoundCloud", "https://i1.sndcdn.com"),
+    ("SoundCloud", "https://cf-hls-media.sndcdn.com"),
+    ("SoundCloud", "https://playback.media-streaming.soundcloud.cloud"),
 ];
-/// Домены, которые нужно добавить в списки zapret, иначе он их не обрабатывает (совпадают и поддомены).
-const EXTRA_HOSTS: [&str; 2] = ["soundcloud.com", "sndcdn.com"];
+/// Домены SoundCloud для списков zapret (по гайдам Flowseal #7449 и #10621). Поддомены учитываются автоматически,
+/// но адреса, с которых идёт сам звук (потоковые CDN и cloudfront), перечислены явно: без них страница
+/// открывается, а треки не играют.
+const EXTRA_HOSTS: [&str; 25] = [
+    "soundcloud.com",
+    "sndcdn.com",
+    "soundcloud.cloud",
+    "soundcloud.app.goo.gl",
+    "api-v2.soundcloud.com",
+    "api.soundcloud.com",
+    "api-auth.soundcloud.com",
+    "secure.soundcloud.com",
+    "dwt.soundcloud.com",
+    "graph.soundcloud.com",
+    "a-v2.sndcdn.com",
+    "i1.sndcdn.com",
+    "wave.sndcdn.com",
+    "cf-media.sndcdn.com",
+    "cf-hls-media.sndcdn.com",
+    "cf-hls-opus-media.sndcdn.com",
+    "assets.web.soundcloud.cloud",
+    "playback.media-streaming.soundcloud.cloud",
+    "license.media-streaming.soundcloud.cloud",
+    "d15wdfb2rw9n2y.cloudfront.net",
+    "d1hcxlifzhxzha.cloudfront.net",
+    "d1ws1c3tu8ejje.cloudfront.net",
+    "d2gff659so2qub.cloudfront.net",
+    "d36lkcxq7qra7v.cloudfront.net",
+    "dezyktpp25vy8.cloudfront.net",
+];
 const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 3600);
 
 // ───────────────────────── утилиты ─────────────────────────
@@ -483,6 +518,10 @@ struct SavedConfig {
     check_app_updates: bool,
     #[serde(default)]
     skipped_app_version: String,
+    #[serde(default = "default_true")]
+    hide_console: bool,
+    #[serde(default)]
+    autostart_show_window: bool,
 }
 
 impl Default for SavedConfig {
@@ -501,51 +540,62 @@ impl Default for SavedConfig {
             notifications: true,
             check_app_updates: true,
             skipped_app_version: String::new(),
+            hide_console: true,
+            autostart_show_window: false,
         }
     }
 }
 
+fn config_path() -> PathBuf {
+    Path::new(CONFIG_DIR).join(CONFIG_FILE_NAME)
+}
+
+fn read_config(path: &Path) -> Option<SavedConfig> {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<SavedConfig>(&text).ok())
+}
+
 fn load_config() -> SavedConfig {
-    let exe_cfg = exe_dir().join(CONFIG_FILE_NAME);
-    if let Ok(text) = fs::read_to_string(&exe_cfg) {
-        if let Ok(cfg) = serde_json::from_str::<SavedConfig>(&text) {
-            return cfg;
-        }
-    }
-
-    let fallback_path = PathBuf::from(CONFIG_FILE_NAME);
-    if let Ok(text) = fs::read_to_string(&fallback_path) {
-        if let Ok(cfg) = serde_json::from_str::<SavedConfig>(&text) {
-            return cfg;
-        }
-    }
-
-    let default_cfg = SavedConfig::default();
-    let dir_cfg_path = Path::new(&default_cfg.default_dir).join(CONFIG_FILE_NAME);
-    if let Ok(text) = fs::read_to_string(&dir_cfg_path) {
-        if let Ok(cfg) = serde_json::from_str::<SavedConfig>(&text) {
-            return cfg;
-        }
-    }
-
-    default_cfg
+    read_config(&config_path()).unwrap_or_default()
 }
 
 fn save_config(cfg: &SavedConfig) {
     let Ok(json) = serde_json::to_string_pretty(cfg) else {
         return;
     };
+    let path = config_path();
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    // Сначала во временный файл, затем переименование — чтобы сбой не оставил наполовину записанный конфиг
+    let tmp = path.with_extension("json.tmp");
+    if fs::write(&tmp, &json).is_ok() && fs::rename(&tmp, &path).is_err() {
+        let _ = fs::write(&path, &json);
+        let _ = fs::remove_file(&tmp);
+    }
+}
 
-    let exe_cfg = exe_dir().join(CONFIG_FILE_NAME);
-    let _ = fs::write(&exe_cfg, &json);
-
-    let dir = Path::new(&cfg.default_dir);
-    if dir.exists() || fs::create_dir_all(dir).is_ok() {
-        let dir_cfg = dir.join(CONFIG_FILE_NAME);
-        if dir_cfg != exe_cfg {
-            let _ = fs::write(&dir_cfg, &json);
+/// Переносит конфиг, лежавший рядом с exe (старые версии), в C:\tgwszapret и удаляет старый файл.
+fn migrate_legacy_config() {
+    let new_path = config_path();
+    let old = exe_dir().join(CONFIG_FILE_NAME);
+    if norm_path(&old.display().to_string()) == norm_path(&new_path.display().to_string()) || !old.is_file() {
+        return;
+    }
+    if !new_path.exists() {
+        if let Some(cfg) = read_config(&old) {
+            save_config(&cfg);
         }
     }
+    if new_path.exists() {
+        let _ = fs::remove_file(&old);
+    }
+}
+
+fn tray_icon() -> Icon {
+    let size = unsafe { GetSystemMetrics(49) }.max(16) as u32; // SM_CXSMICON
+    Icon::from_resource(1, Some((size, size))).unwrap_or_else(|_| build_tray_icon_image())
 }
 
 fn build_tray_icon_image() -> Icon {
@@ -609,6 +659,34 @@ fn work_dir_for(default_dir: &str, target_path: &str) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(default_dir))
 }
 
+/// Скрывать консольное окно zapret (настройка «Скрывать окно консоли zapret»).
+static HIDE_CONSOLE: AtomicBool = AtomicBool::new(true);
+
+unsafe extern "system" fn hide_zapret_window_proc(hwnd: HWND, _lparam: LPARAM) -> i32 {
+    let mut buf = [0u16; 128];
+    let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+    if n > 0 && IsWindowVisible(hwnd) != 0 {
+        let title = String::from_utf16_lossy(&buf[..n as usize]).to_lowercase();
+        // Батники zapret открывают winws.exe в окне с заголовком «zapret: <имя стратегии>»
+        if title.starts_with("zapret:") {
+            ShowWindow(hwnd, 0); // SW_HIDE
+        }
+    }
+    1
+}
+
+/// Несколько секунд после запуска прячет окно консоли zapret (оно появляется не сразу).
+fn spawn_console_hider() {
+    thread::spawn(|| {
+        for _ in 0..40 {
+            unsafe {
+                EnumWindows(Some(hide_zapret_window_proc), 0);
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
+    });
+}
+
 fn launch_component(comp: Component, default_dir: &str, path: &str) -> Result<(), String> {
     let work_dir = work_dir_for(default_dir, path);
     match comp {
@@ -617,7 +695,11 @@ fn launch_component(comp: Component, default_dir: &str, path: &str) -> Result<()
             let mut cmd = Command::new("cmd");
             cmd.raw_arg(format!("/D /C \"\"{path}\"\"")).current_dir(work_dir);
             hide_console_window(&mut cmd);
-            cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
+            let result = cmd.spawn().map(|_| ()).map_err(|e| e.to_string());
+            if result.is_ok() && HIDE_CONSOLE.load(Ordering::Relaxed) {
+                spawn_console_hider();
+            }
+            result
         }
         Component::Tgws => {
             let mut cmd = Command::new(path);
@@ -1150,6 +1232,7 @@ fn gui() -> MutexGuard<'static, AppState> {
 fn persist_gui() {
     let cfg = gui().cfg.clone();
     set_log_dir(&cfg.default_dir);
+    HIDE_CONSOLE.store(cfg.hide_console, Ordering::Relaxed);
     save_config(&cfg);
 }
 
@@ -1592,20 +1675,57 @@ fn probe_url(url: &str) -> bool {
     }
 }
 
-/// Сколько из PROBE_URLS открывается (проверки идут параллельно, каждая на новом соединении).
-fn probe_all() -> usize {
-    let handles: Vec<thread::JoinHandle<bool>> = PROBE_URLS
+/// Проверяет все адреса из PROBES параллельно (каждый на новом соединении). Результаты идут в порядке PROBES.
+fn probe_all() -> Vec<bool> {
+    let handles: Vec<thread::JoinHandle<bool>> = PROBES
         .iter()
-        .map(|u| {
-            let url = u.to_string();
+        .map(|p| {
+            let url = p.1.to_string();
             thread::spawn(move || probe_url(&url))
         })
         .collect();
-    handles
-        .into_iter()
-        .map(|h| h.join().unwrap_or(false))
-        .filter(|ok| *ok)
-        .count()
+    handles.into_iter().map(|h| h.join().unwrap_or(false)).collect()
+}
+
+fn service_names() -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = Vec::new();
+    for p in PROBES.iter() {
+        if !names.contains(&p.0) {
+            names.push(p.0);
+        }
+    }
+    names
+}
+
+/// Сервис считается рабочим, только если открылись ВСЕ его адреса.
+fn service_ok(results: &[bool], service: &str) -> bool {
+    PROBES
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.0 == service)
+        .all(|(i, _)| results.get(i).copied().unwrap_or(false))
+}
+
+/// Оценка: полностью рабочий сервис весит больше любого числа отдельных адресов.
+fn probe_score(results: &[bool]) -> usize {
+    let hosts = results.iter().filter(|ok| **ok).count();
+    let services = service_names()
+        .iter()
+        .filter(|name| service_ok(results, name))
+        .count();
+    services * 100 + hosts
+}
+
+fn max_score() -> usize {
+    service_names().len() * 100 + PROBES.len()
+}
+
+fn probe_summary(results: &[bool]) -> String {
+    service_names()
+        .iter()
+        .map(|name| format!("{name} {}", if service_ok(results, name) { "✓" } else { "✗" }))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Ждёт `ms` миллисекунд; false — если нажали «Остановить всё».
@@ -1662,10 +1782,22 @@ fn autoselect_inner() {
     let mut all: Vec<PathBuf> = Vec::new();
     collect_files_with_ext(&root, "bat", &mut all);
     all.sort();
-    let candidates: Vec<PathBuf> = all
+    let mut candidates: Vec<PathBuf> = all
         .into_iter()
         .filter(|p| lower_file_name(p).starts_with("general"))
         .collect();
+    // По гайдам Flowseal для SoundCloud лучше всего подходят варианты «FAKE TLS AUTO» и «ALT» — пробуем их первыми
+    candidates.sort_by_key(|p| {
+        let n = lower_file_name(p);
+        let rank = if n.contains("fake tls auto") {
+            0
+        } else if n.contains("alt") {
+            1
+        } else {
+            2
+        };
+        (rank, n)
+    });
 
     if candidates.is_empty() {
         report("Подбор невозможен: не найдено ни одного general*.bat. Сначала скачай zapret.");
@@ -1680,7 +1812,7 @@ fn autoselect_inner() {
         Err(e) => log(&format!("Подбор: не удалось добавить домены SoundCloud в списки zapret: {e}")),
     }
 
-    let total = PROBE_URLS.len();
+    let perfect = max_score();
     let n = candidates.len();
     let was_running = component_running(Component::Zapret, "");
     let prev = cfg.zapret_bat_path.clone();
@@ -1694,15 +1826,16 @@ fn autoselect_inner() {
 
     set_status("Подбор: проверяю доступность сайтов без zapret...");
     post_refresh();
-    let baseline = probe_all();
-    log(&format!("Подбор: без zapret открывается {baseline} из {total}"));
-    if baseline == total {
+    let baseline_res = probe_all();
+    let baseline = probe_score(&baseline_res);
+    log(&format!("Подбор: без zapret — {}", probe_summary(&baseline_res)));
+    if baseline == perfect {
         report("Без zapret все проверочные сайты и так открываются — подбирать нечего.");
         restore_zapret(was_running, &prev, &cfg.default_dir);
         return;
     }
 
-    let mut best: Option<(PathBuf, usize)> = None;
+    let mut best: Option<(PathBuf, usize, Vec<bool>)> = None;
     for (i, bat) in candidates.iter().enumerate() {
         let bat_str = bat.display().to_string();
         let name = file_name_of(&bat_str);
@@ -1725,12 +1858,13 @@ fn autoselect_inner() {
             continue;
         }
 
-        let score = probe_all();
-        log(&format!("Подбор: {name} — открывается {score} из {total}"));
-        if score > baseline && best.as_ref().map(|(_, s)| score > *s).unwrap_or(true) {
-            best = Some((bat.clone(), score));
+        let res = probe_all();
+        let score = probe_score(&res);
+        log(&format!("Подбор: {name} — {}", probe_summary(&res)));
+        if score > baseline && best.as_ref().map(|(_, s, _)| score > *s).unwrap_or(true) {
+            best = Some((bat.clone(), score, res));
         }
-        if score == total {
+        if score == perfect {
             break;
         }
     }
@@ -1742,17 +1876,23 @@ fn autoselect_inner() {
     }
 
     match best {
-        Some((bat, score)) => {
+        Some((bat, _score, res)) => {
             let path = bat.display().to_string();
             gui().cfg.zapret_bat_path = path.clone();
             persist_gui();
             let started = launch_component(Component::Zapret, &cfg.default_dir, &path).is_ok();
             WANT_ZAPRET.store(started, Ordering::Relaxed);
-            let msg = format!(
-                "Выбрана стратегия: {} (открывается {score} из {total}){}",
+            let mut msg = format!(
+                "Выбрана стратегия: {} ({}){}",
                 file_name_of(&path),
+                probe_summary(&res),
                 if started { "" } else { ", но запустить не удалось" }
             );
+            if !service_ok(&res, "SoundCloud") {
+                msg.push_str(
+                    ". SoundCloud открывается не полностью: смени DNS в Windows на 1.1.1.1 и включи Secure DNS в браузере",
+                );
+            }
             report(msg.clone());
             notify("Подбор стратегии", &msg);
         }
@@ -1977,11 +2117,13 @@ const ID_BTN_GEAR: i32 = 119;
 const ID_BTN_SETTINGS_CLOSE: i32 = 120;
 const ID_CHK_APPUPD: i32 = 121;
 const ID_BTN_CHECK_APP: i32 = 122;
+const ID_CHK_AUTOSTART_WINDOW: i32 = 123;
+const ID_CHK_HIDE_CONSOLE: i32 = 124;
 
 const CLIENT_W: i32 = 560;
 const CLIENT_H: i32 = 404;
 const SETTINGS_W: i32 = 400;
-const SETTINGS_H: i32 = 224;
+const SETTINGS_H: i32 = 280;
 
 static DPI: AtomicI32 = AtomicI32::new(96);
 
@@ -2030,6 +2172,8 @@ struct SettingsUi {
     chk_restart: isize,
     chk_notify: isize,
     chk_appupd: isize,
+    chk_autostart_window: isize,
+    chk_hide_console: isize,
     font: isize,
 }
 
@@ -2206,6 +2350,8 @@ fn check_state(id: i32) -> bool {
         ID_CHK_RESTART => g.cfg.auto_restart,
         ID_CHK_NOTIFY => g.cfg.notifications,
         ID_CHK_APPUPD => g.cfg.check_app_updates,
+        ID_CHK_AUTOSTART_WINDOW => g.cfg.autostart_show_window,
+        ID_CHK_HIDE_CONSOLE => g.cfg.hide_console,
         _ => false,
     }
 }
@@ -2224,6 +2370,7 @@ unsafe fn refresh_ui() {
     set_text_if_changed(ui.edit_tgws, &cfg.tgws_file_path);
     if let Some(sui) = SETTINGS_UI.get() {
         invalidate(sui.chk_autostart);
+        EnableWindow(sui.chk_autostart_window as HWND, if cfg.autostart { 1 } else { 0 });
     }
 
     set_text_if_changed(ui.status, &format!("Статус: {status}"));
@@ -2299,6 +2446,8 @@ unsafe fn toggle_flag(id: i32, ctrl: isize) {
             ID_CHK_RESTART => g.cfg.auto_restart = !g.cfg.auto_restart,
             ID_CHK_NOTIFY => g.cfg.notifications = !g.cfg.notifications,
             ID_CHK_APPUPD => g.cfg.check_app_updates = !g.cfg.check_app_updates,
+            ID_CHK_AUTOSTART_WINDOW => g.cfg.autostart_show_window = !g.cfg.autostart_show_window,
+            ID_CHK_HIDE_CONSOLE => g.cfg.hide_console = !g.cfg.hide_console,
             _ => {}
         }
     }
@@ -2444,6 +2593,8 @@ unsafe fn draw_item(lparam: LPARAM) {
         id,
         ID_CHK_ZAPRET | ID_CHK_TGWS | ID_CHK_AUTOSTART | ID_CHK_AUTOUPD | ID_CHK_RESTART | ID_CHK_NOTIFY
             | ID_CHK_APPUPD
+            | ID_CHK_AUTOSTART_WINDOW
+            | ID_CHK_HIDE_CONSOLE
     );
 
     if is_check {
@@ -2474,7 +2625,7 @@ unsafe fn draw_item(lparam: LPARAM) {
             DeleteObject(pen);
         } else {
             fill_rect(hdc, &box_rc, t.box_bg);
-            frame_rect(hdc, &box_rc, t.box_border);
+            frame_rect(hdc, &box_rc, if disabled { t.disabled } else { t.box_border });
         }
 
         let mut text_rc = RECT {
@@ -2628,6 +2779,10 @@ unsafe fn toggle_autostart(ctrl: isize) {
             }
             persist_gui();
             log(if want { "Автозапуск включён" } else { "Автозапуск выключен" });
+            if let Some(sui) = SETTINGS_UI.get() {
+                EnableWindow(sui.chk_autostart_window as HWND, if want { 1 } else { 0 });
+                invalidate(sui.chk_autostart_window);
+            }
         }
         Err(e) => {
             log(&e);
@@ -2640,6 +2795,7 @@ unsafe fn toggle_autostart(ctrl: isize) {
 
 unsafe fn create_settings_controls(hwnd: HWND) {
     let font = make_font(false);
+    let autostart_on = gui().cfg.autostart;
 
     let chk_autostart = checkbox(
         hwnd,
@@ -2648,20 +2804,37 @@ unsafe fn create_settings_controls(hwnd: HWND) {
         (16, 16, 368, 20),
         ID_CHK_AUTOSTART,
     );
+    // Зависит от автозапуска: без него недоступна (серая)
+    let chk_autostart_window = checkbox(
+        hwnd,
+        font,
+        "Открывать окно при автозапуске",
+        (40, 44, 344, 20),
+        ID_CHK_AUTOSTART_WINDOW,
+    );
+    EnableWindow(chk_autostart_window as HWND, if autostart_on { 1 } else { 0 });
+
     let chk_autoupd = checkbox(
         hwnd,
         font,
         "Автообновление zapret и tgwsproxy (с GitHub)",
-        (16, 44, 368, 20),
+        (16, 72, 368, 20),
         ID_CHK_AUTOUPD,
     );
-    let chk_restart = checkbox(hwnd, font, "Автоперезапуск при падении", (16, 72, 368, 20), ID_CHK_RESTART);
-    let chk_notify = checkbox(hwnd, font, "Уведомления", (16, 100, 368, 20), ID_CHK_NOTIFY);
+    let chk_restart = checkbox(hwnd, font, "Автоперезапуск при падении", (16, 100, 368, 20), ID_CHK_RESTART);
+    let chk_hide_console = checkbox(
+        hwnd,
+        font,
+        "Скрывать окно консоли zapret",
+        (16, 128, 368, 20),
+        ID_CHK_HIDE_CONSOLE,
+    );
+    let chk_notify = checkbox(hwnd, font, "Уведомления", (16, 156, 368, 20), ID_CHK_NOTIFY);
     let chk_appupd = checkbox(
         hwnd,
         font,
         "Проверять обновления программы",
-        (16, 128, 368, 20),
+        (16, 184, 368, 20),
         ID_CHK_APPUPD,
     );
 
@@ -2669,10 +2842,10 @@ unsafe fn create_settings_controls(hwnd: HWND) {
         hwnd,
         font,
         &format!("Версия программы: {APP_VERSION}"),
-        (16, 160, 368, 18),
+        (16, 216, 368, 18),
     );
-    button(hwnd, font, "Проверить обновление", (16, 184, 200, 28), ID_BTN_CHECK_APP);
-    button(hwnd, font, "Закрыть", (288, 184, 96, 28), ID_BTN_SETTINGS_CLOSE);
+    button(hwnd, font, "Проверить обновление", (16, 240, 200, 28), ID_BTN_CHECK_APP);
+    button(hwnd, font, "Закрыть", (288, 240, 96, 28), ID_BTN_SETTINGS_CLOSE);
 
     SETTINGS_UI.set(Some(SettingsUi {
         chk_autostart,
@@ -2680,6 +2853,8 @@ unsafe fn create_settings_controls(hwnd: HWND) {
         chk_restart,
         chk_notify,
         chk_appupd,
+        chk_autostart_window,
+        chk_hide_console,
         font: font as isize,
     }));
 }
@@ -2697,6 +2872,8 @@ unsafe fn on_settings_command(hwnd: HWND, wparam: WPARAM) {
         ID_CHK_RESTART if code == BN_CLICKED => toggle_flag(id, ui.chk_restart),
         ID_CHK_NOTIFY if code == BN_CLICKED => toggle_flag(id, ui.chk_notify),
         ID_CHK_APPUPD if code == BN_CLICKED => toggle_flag(id, ui.chk_appupd),
+        ID_CHK_AUTOSTART_WINDOW if code == BN_CLICKED => toggle_flag(id, ui.chk_autostart_window),
+        ID_CHK_HIDE_CONSOLE if code == BN_CLICKED => toggle_flag(id, ui.chk_hide_console),
         ID_BTN_CHECK_APP if code == BN_CLICKED => {
             thread::spawn(|| run_self_update_check(true));
         }
@@ -2782,7 +2959,8 @@ unsafe fn open_settings_window(parent: HWND) {
 
     let hinst = GetModuleHandleW(null());
     let class = wide(SETTINGS_CLASS);
-    let icon = LoadIconW(hinst, 1usize as *const u16);
+    let icon = load_app_icon(false);
+    let icon_small = load_app_icon(true);
 
     let wc = WNDCLASSEXW {
         cbSize: size_of::<WNDCLASSEXW>() as u32,
@@ -2796,7 +2974,7 @@ unsafe fn open_settings_window(parent: HWND) {
         hbrBackground: null_mut(),
         lpszMenuName: null(),
         lpszClassName: class.as_ptr(),
-        hIconSm: icon,
+        hIconSm: icon_small,
     };
     RegisterClassExW(&wc);
 
@@ -2846,6 +3024,19 @@ unsafe fn open_settings_window(parent: HWND) {
     SetForegroundWindow(hwnd);
 }
 
+/// Иконка приложения из ресурсов exe нужного размера (большая — для Alt+Tab/панели задач, малая — для заголовка окна).
+unsafe fn load_app_icon(small: bool) -> *mut c_void {
+    let hinst = GetModuleHandleW(null());
+    let metric = if small { 49 } else { 11 }; // SM_CXSMICON / SM_CXICON
+    let size = GetSystemMetrics(metric);
+    let icon = LoadImageW(hinst, 1usize as *const u16, 1, size, size, 0); // IMAGE_ICON
+    if icon.is_null() {
+        LoadIconW(null_mut(), 32512usize as *const u16) // IDI_APPLICATION
+    } else {
+        icon
+    }
+}
+
 /// Создаёт окно (или выводит уже открытое на передний план). Вызывать только из главного потока.
 unsafe fn open_gui_window() {
     let existing = GUI_HWND.load(Ordering::Relaxed);
@@ -2865,7 +3056,8 @@ unsafe fn open_gui_window() {
 
     let hinst = GetModuleHandleW(null());
     let class = wide(GUI_CLASS);
-    let icon = LoadIconW(hinst, 1usize as *const u16);
+    let icon = load_app_icon(false);
+    let icon_small = load_app_icon(true);
 
     let wc = WNDCLASSEXW {
         cbSize: size_of::<WNDCLASSEXW>() as u32,
@@ -2879,7 +3071,7 @@ unsafe fn open_gui_window() {
         hbrBackground: null_mut(), // фон рисуем сами (WM_ERASEBKGND) в цвете темы
         lpszMenuName: null(),
         lpszClassName: class.as_ptr(),
-        hIconSm: icon,
+        hIconSm: icon_small,
     };
     RegisterClassExW(&wc); // повторная регистрация вернёт 0 — это нормально
 
@@ -3025,6 +3217,8 @@ fn run_message_loop() {
 fn run_app(autostart_launch: bool, after_update: bool) {
     init_dpi();
 
+    migrate_legacy_config();
+
     let mut got_instance = acquire_single_instance(APP_MUTEX);
     if !got_instance && after_update {
         // Перезапуск после обновления: ждём, пока завершится прежний процесс
@@ -3049,7 +3243,11 @@ fn run_app(autostart_launch: bool, after_update: bool) {
         MAIN_HWND.store(ctl as isize, Ordering::Relaxed);
     }
 
-    let log_dir = gui().cfg.default_dir.clone();
+    let (log_dir, hide_console) = {
+        let g = gui();
+        (g.cfg.default_dir.clone(), g.cfg.hide_console)
+    };
+    HIDE_CONSOLE.store(hide_console, Ordering::Relaxed);
     set_log_dir(&log_dir);
     prune_old_logs();
     log(if autostart_launch {
@@ -3194,12 +3392,13 @@ fn run_app(autostart_launch: bool, after_update: bool) {
         .with_menu(Box::new(tray_menu))
         .with_menu_on_left_click(false)
         .with_tooltip("TGWS + Zapret Launcher")
-        .with_icon(build_tray_icon_image())
+        .with_icon(tray_icon())
         .build()
         .ok();
 
-    // Ручной запуск — сразу показываем окно. Автозапуск — тихо в трей.
-    if !autostart_launch {
+    // Ручной запуск — сразу показываем окно. Автозапуск — тихо в трей (если в настройках не включено «Открывать окно при автозапуске»).
+    let show_on_autostart = gui().cfg.autostart_show_window;
+    if !autostart_launch || show_on_autostart {
         unsafe { open_gui_window() };
     }
 

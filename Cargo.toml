@@ -1,6 +1,6 @@
 [package]
 name = "tgwszapret"
-version = "3.2.0"
+version = "4.0.0"
 edition = "2024"
 description = "TGWS + Zapret Launcher: запуск и автообновление zapret и tgwsproxy из трея"
 authors = ["fan4ez231"]
