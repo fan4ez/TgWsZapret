@@ -1,3 +1,4 @@
+[README.md](https://github.com/user-attachments/files/35673811/README.md)
 # TGWS + Zapret Launcher
 
 Лёгкий лаунчер для Windows, который запускает и обновляет [zapret](https://github.com/Flowseal/zapret-discord-youtube) и [tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy) из одного окна и живёт в системном трее.
