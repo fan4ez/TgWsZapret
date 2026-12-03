@@ -1,4 +1,4 @@
-[README (14).md](https://github.com/user-attachments/files/35784432/README.14.md)
+[README.md](https://github.com/user-attachments/files/35784432/README.14.md)
 # TGWS + Zapret Launcher
 
 [![Сборка](https://github.com/fan4ez/TgWsZapret/actions/workflows/build.yml/badge.svg)](https://github.com/fan4ez/TgWsZapret/actions/workflows/build.yml)
