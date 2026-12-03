@@ -1,1 +1,6 @@
 /target
+*.log
+tgwszapret_config.json
+*.update.tmp
+*.download.tmp
+*.old
