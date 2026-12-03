@@ -121,6 +121,12 @@ cargo build --release
 
 Если переместить exe, при следующем ручном запуске путь в задаче обновится сам.
 
+## Скриншоты
+
+<img width="557" height="453" alt="image" src="https://github.com/user-attachments/assets/d27a5113-0e12-4192-94ad-938f586392a6" />
+<img width="393" height="333" alt="image" src="https://github.com/user-attachments/assets/24a5ba0c-06cf-4118-9097-580e4144af93" />
+<img width="296" height="142" alt="image" src="https://github.com/user-attachments/assets/9659239f-ef2f-453f-9b3d-6b599d295ca6" />
+
 ## Конфиг
 
 Настройки хранятся в `C:\tgwszapret\tgwszapret_config.json`: пути, галочки, установленные версии. Если конфиг лежал рядом с exe (версии до 3.3.0), он переносится туда автоматически, а старый файл удаляется.
