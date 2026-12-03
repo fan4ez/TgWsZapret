@@ -1,0 +1,59 @@
+name: Release
+
+# Релиз собирается автоматически при пуше тега вида 4.2.0 (без буквы v).
+# Файл tgwszapret.exe, контрольная сумма и подтверждение сборки создаются прямо в облаке GitHub,
+# а не загружаются вручную с чьего-то компьютера.
+on:
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Проверка: тег совпадает с версией в Cargo.toml
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $line = Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"(.+)"' | Select-Object -First 1
+          $ver = $line.Matches[0].Groups[1].Value
+          if ($tag -ne $ver) {
+            Write-Error "Тег ($tag) не совпадает с версией в Cargo.toml ($ver)"
+            exit 1
+          }
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Сборка
+        run: cargo build --release --locked
+
+      - name: Контрольная сумма SHA-256
+        shell: pwsh
+        run: |
+          Copy-Item target/release/tgwszapret.exe tgwszapret.exe
+          $hash = (Get-FileHash tgwszapret.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  tgwszapret.exe" | Out-File -Encoding ascii tgwszapret.exe.sha256
+          "SHA-256: $hash" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Подтверждение происхождения сборки (attestation)
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: tgwszapret.exe
+
+      - name: Публикация релиза
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            tgwszapret.exe
+            tgwszapret.exe.sha256
+          generate_release_notes: true
