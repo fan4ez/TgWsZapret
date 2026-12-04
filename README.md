@@ -1,4 +1,4 @@
-[README.md](https://github.com/user-attachments/files/35784432/README.14.md)
+[README.md](https://github.com/user-attachments/files/35871253/README.md)
 # TGWS + Zapret Launcher
 
 [![Сборка](https://github.com/fan4ez/TgWsZapret/actions/workflows/build.yml/badge.svg)](https://github.com/fan4ez/TgWsZapret/actions/workflows/build.yml)
@@ -10,18 +10,19 @@
 Написан на Rust, окно на нативном Win32 (без egui/OpenGL), поэтому в простое почти ничего не потребляет.
 
 ## Скриншоты
-Основное окно (Темная/Светлая тема)
+Главное меню (светлая/темная темы)
 
-<img width="553" height="451" alt="image" src="https://github.com/user-attachments/assets/cb889244-ba25-44b5-8dd1-b467a0cb0dc9" />
-<img width="554" height="452" alt="image" src="https://github.com/user-attachments/assets/951ad7e7-917a-4b26-9415-87b43eb488f3" />
+<img width="553" height="451" alt="main-dark" src="https://github.com/user-attachments/assets/f7e5e720-c8a5-4769-bed3-f91f71b98aab" />
+
+<img width="554" height="452" alt="main-light" src="https://github.com/user-attachments/assets/65a66b57-8ea9-42ae-9476-5f5d61115128" />
 
 Настройки
 
-<img width="392" height="334" alt="image" src="https://github.com/user-attachments/assets/02922313-af3b-45a7-9e48-f52389fb4a4e" />
+<img width="392" height="334" alt="settings" src="https://github.com/user-attachments/assets/bd5a8512-f0c8-48d9-be7c-4a5cea4bcbd2" />
 
 Трей меню
 
-<img width="298" height="142" alt="image" src="https://github.com/user-attachments/assets/f1208014-5df7-4f17-b612-a12aa63ddba4" />
+<img width="298" height="142" alt="tray" src="https://github.com/user-attachments/assets/dc93604e-eeeb-4642-a48a-98a8f6adba36" />
 
 ## Возможности
 
@@ -38,6 +39,8 @@
 - Свои пути к `.bat` и `.exe` тоже поддерживаются. Автообновление их не трогает.
 
 ## Требования
+
+- Поддерживаются сборки zapret 1.x и 2.x (процессы `winws.exe` и `winws2.exe`).
 
 - Windows 10 / 11
 - Права администратора (нужны для zapret / WinDivert, запрашиваются манифестом)
@@ -70,7 +73,7 @@ cargo build --release
 | Тема как в Windows | Тема окна следует настройке Windows. Если выключить, остаётся тема, выбранная кнопкой ☀/☾ |
 | Автообновление zapret и tgwsproxy | Раз в 6 часов проверяет релизы на GitHub и обновляет |
 | Автоперезапуск при падении | Поднимает zapret и tgwsproxy, если они завершились сами |
-| Скрывать окно консоли zapret | Прячет чёрное окно `winws.exe`, которое открывает батник zapret |
+| Скрывать окно консоли zapret | Прячет чёрное окно, которое открывает батник zapret |
 | Уведомления | Всплывающие сообщения об обновлениях, перезапусках и подборе |
 | Проверять обновления программы | Предлагает установить новую версию самой программы |
 
@@ -99,9 +102,11 @@ cargo build --release
 Кнопка **«Подобрать стратегию»**:
 
 1. Останавливает zapret и проверяет, открываются ли сайты без него. Если всё открывается и так, подбор не нужен.
-2. По очереди запускает каждый `general*.bat` (около 15 секунд на вариант; сначала пробуются варианты «FAKE TLS AUTO» и «ALT») и проверяет доступность трёх сервисов: Discord, YouTube и SoundCloud. Для SoundCloud проверяется не только сама страница, но и адреса API и потокового звука (`api-v2.soundcloud.com`, `cf-hls-media.sndcdn.com`, `playback.media-streaming.soundcloud.cloud` и др.): сайт может открываться, а треки не играть. Сервис считается рабочим, только если открылись все его адреса.
+2. По очереди запускает каждый `general*.bat` и проверяет доступность трёх сервисов: Discord, YouTube и SoundCloud. Для SoundCloud проверяется не только сама страница, но и адреса API и потокового звука (`api-v2.soundcloud.com`, `cf-hls-media.sndcdn.com`, `playback.media-streaming.soundcloud.cloud` и др.): сайт может открываться, а треки не играть. Сервис считается рабочим, только если открылись все его адреса.
 3. Останавливается на первом варианте, где открываются все сайты. Если такого нет, выбирает тот, где открывается больше всего.
-4. Сохраняет выбранный `.bat` в настройках и запускает его.
+4. Сохраняет выбранный `.bat` в настройках (и запоминает его) и запускает.
+
+Как подбор ускорен: программа ждёт реального появления процесса zapret вместо фиксированной паузы, сначала делает быструю проверку по одному ключевому сайту каждого сервиса (стратегии, при которых не открылся ни один из них, отбрасываются за несколько секунд) и подробно проверяет только подходящие. Стратегия, которая подошла в прошлый раз, проверяется первой, поэтому при повторном подборе всё часто заканчивается за несколько секунд. Затем пробуются варианты «FAKE TLS AUTO» и «ALT», потом остальные.
 
 Перед подбором домены SoundCloud (основные, потоковые CDN и `cloudfront`-адреса из гайдов Flowseal [#7449](https://github.com/Flowseal/zapret-discord-youtube/issues/7449) и [#10621](https://github.com/Flowseal/zapret-discord-youtube/issues/10621)) добавляются в пользовательский список zapret `lists\list-general-user.txt`: без этого zapret SoundCloud не обрабатывает. Файлы `*-user.txt` не перезаписываются при обновлении zapret.
 
@@ -150,21 +155,15 @@ cargo build --release
 
 ```
 ├── Cargo.toml
-├── build.rs                 # манифест, сведения о файле, подключение иконки
-├── assets/icon.ico          # иконка приложения (16–256 px)
-├── docs/screenshots/        # скриншоты для README
-├── .github/workflows/       # автоматическая сборка и релизы
+├── build.rs              # манифест, сведения о файле, подключение иконки
+├── assets/icon.ico       # иконка приложения (16–256 px)
+├── docs/screenshots/     # скриншоты для README
+├── .github/workflows/    # автоматическая сборка и релизы
 └── src/
-    ├── main.rs              # общие импорты, константы, запуск приложения
-    ├── config.rs            # настройки и их сохранение
-    ├── components.rs        # запуск и остановка zapret и tgwsproxy
-    ├── updates.rs           # обновление zapret и tgwsproxy с GitHub
-    ├── self_update.rs       # обновление самой программы
-    ├── autoselect.rs        # автоподбор стратегии
-    ├── watchdog.rs          # автоперезапуск
-    ├── main_window.rs       # главное окно
-    ├── settings_window.rs   # окно настроек
-    └── ...                  # остальное описано в CONTRIBUTING.md
+    ├── main.rs           # импорты, константы, запуск приложения (иконка в трее)
+    ├── base.rs           # основа: настройки, журнал, автозапуск, процессы, запуск zapret и tgwsproxy, автоперезапуск
+    ├── net.rs            # сеть: обновление zapret и tgwsproxy, обновление программы, автоподбор стратегии
+    └── ui.rs             # интерфейс: тема, главное окно, окно настроек, меню в трее
 ```
 
 Подробнее о коде и о том, как помочь проекту, см. [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -172,13 +171,13 @@ cargo build --release
 ## Благодарности
 
 - [Flowseal](https://github.com/Flowseal) за zapret-discord-youtube и tg-ws-proxy. Лаунчер только скачивает и запускает эти проекты, они принадлежат своим авторам.
-- Telegram-канал автора: [@fan4ez231](https://t.me/fan4ez231)
+- Telegram-канал проекта: [t.me/tgwszapret](https://t.me/tgwszapret) и автор: [@fan4ez231](https://t.me/fan4ez231)
 
 ## Безопасность и доверие
 
 Программа требует права администратора (для драйвера WinDivert, который использует zapret), а подписи кода у неё нет, поэтому её важно уметь проверить.
 
-- **Открытый код.** Весь код лежит в этом репозитории и разбит на небольшие модули в `src/`. Программу можно прочитать и собрать самостоятельно.
+- **Открытый код.** Весь код лежит в этом репозитории и разбит по темам на четыре файла в `src/`. Программу можно прочитать и собрать самостоятельно.
 - **Сборка в облаке.** Каждый релиз собирает GitHub Actions по тегу, а не загружается вручную. К релизу прикладываются `tgwszapret.exe` и контрольная сумма `tgwszapret.exe.sha256`.
 - **Проверка файла.** Сравните хэш: `Get-FileHash .\tgwszapret.exe -Algorithm SHA256`. Происхождение сборки проверяется командой `gh attestation verify tgwszapret.exe --repo fan4ez/TgWsZapret`.
 - **Что делает программа.** Подробности и контакты для сообщений об уязвимостях в [SECURITY.md](SECURITY.md).
@@ -190,6 +189,12 @@ cargo build --release
 - Проверьте хэш файла и сравните с `tgwszapret.exe.sha256` из релиза.
 - Если Защитник Windows блокирует запуск, добавьте папку с программой в исключения.
 - Если вы нашли ложное срабатывание, сообщите о нём разработчику антивируса и откройте issue.
+
+## Контакты
+
+- Канал с новостями и релизами: [t.me/tgwszapret](https://t.me/tgwszapret)
+- Автор, вопросы и сообщения об ошибках: [@fan4ez231](https://t.me/fan4ez231)
+- Ошибки и идеи также можно оставлять в [Issues](https://github.com/fan4ez/TgWsZapret/issues/new/choose)
 
 ## Участие в проекте
 
