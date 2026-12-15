@@ -4,6 +4,9 @@ use std::path::Path;
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets/icon.ico");
+    println!("cargo:rerun-if-changed=assets/icon_ok.ico");
+    println!("cargo:rerun-if-changed=assets/icon_warn.ico");
+    println!("cargo:rerun-if-changed=assets/icon_busy.ico");
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         // Многоразмерная иконка (16–256 px) лежит в assets/icon.ico
@@ -47,12 +50,23 @@ fn main() {
             if let Some(ico_str) = ico_path.to_str() {
                 res.set_icon(ico_str);
             }
+            // Иконки трея по состоянию: 2 — работает (зелёная точка), 3 — пауза из-за VPN (жёлтая), 4 — подбор (красная)
+            for (id, file) in [("2", "icon_ok.ico"), ("3", "icon_warn.ico"), ("4", "icon_busy.ico")] {
+                let p = Path::new("assets").join(file);
+                if p.is_file() {
+                    if let Some(s) = p.to_str() {
+                        res.set_icon_with_id(s, id);
+                    }
+                }
+            }
         } else {
             println!("cargo:warning=assets/icon.ico не найден — exe будет собран без иконки");
         }
         res.set_manifest(&manifest);
         // Полные сведения о файле (вкладка «Подробно» в свойствах exe) — их отсутствие повышает риск ложных срабатываний
-        res.set("ProductName", "TGWS + Zapret Launcher");
+        res.set("ProductVersion", &version);
+        res.set("FileVersion", &version);
+        res.set("ProductName", "TgWsZapret");
         res.set("FileDescription", "TGWS + Zapret Launcher");
         res.set("InternalName", "tgwszapret");
         res.set("OriginalFilename", "tgwszapret.exe");

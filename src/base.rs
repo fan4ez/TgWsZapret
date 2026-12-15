@@ -1,0 +1,1593 @@
+//! Основа: утилиты, журнал, автозапуск, процессы, настройки, запуск компонентов, состояние, автоперезапуск
+
+use super::*;
+
+// ───────────────────────── Утилиты ─────────────────────────
+
+pub(crate) fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+pub(crate) fn hide_console_window(cmd: &mut Command) {
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+pub(crate) fn exe_dir() -> PathBuf {
+    env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// true — мы первые; false — такой экземпляр уже запущен. Handle живёт до конца процесса.
+pub(crate) fn acquire_single_instance(name: &str) -> bool {
+    let w = wide(name);
+    unsafe {
+        let handle = CreateMutexW(null(), 0, w.as_ptr());
+        if handle.is_null() {
+            return true;
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            CloseHandle(handle);
+            return false;
+        }
+        true
+    }
+}
+
+pub(crate) fn norm_path(s: &str) -> String {
+    s.to_lowercase().replace('/', "\\")
+}
+
+pub(crate) fn path_under(path: &str, dir: &Path) -> bool {
+    let d = norm_path(&dir.display().to_string());
+    let prefix = format!("{}\\", d.trim_end_matches('\\'));
+    norm_path(path).starts_with(&prefix)
+}
+
+pub(crate) fn file_name_of(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+// ───────────────────────── Журнал и уведомления ─────────────────────────
+
+pub(crate) static LOG_DIR: Mutex<String> = Mutex::new(String::new());
+pub(crate) static LOG_LOCK: Mutex<()> = Mutex::new(());
+
+pub(crate) fn set_log_dir(dir: &str) {
+    *LOG_DIR.lock().unwrap_or_else(|e| e.into_inner()) = dir.to_string();
+}
+
+/// (год, месяц, день, час, минута, секунда) по местному времени
+pub(crate) fn local_time_parts() -> (u16, u16, u16, u16, u16, u16) {
+    unsafe {
+        let mut st: SYSTEMTIME = std::mem::zeroed();
+        GetLocalTime(&mut st);
+        (st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond)
+    }
+}
+
+/// Пишет строку в `<общая папка>\logs\tgwszapret-ГГГГ-ММ-ДД.log` в формате `[ГГГГ-ММ-ДД ЧЧ:ММ:СС] текст`.
+/// Нельзя вызывать, пока удерживается блокировка `gui()`.
+pub(crate) fn log(msg: &str) {
+    let dir = LOG_DIR.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if dir.is_empty() {
+        return;
+    }
+    let logs = Path::new(&dir).join("logs");
+    let _guard = LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if fs::create_dir_all(&logs).is_err() {
+        return;
+    }
+    let (y, mo, d, h, mi, sec) = local_time_parts();
+    let file = logs.join(format!("tgwszapret-{y:04}-{mo:02}-{d:02}.log"));
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(file) {
+        let line = msg.replace(['\r', '\n'], " ");
+        let _ = writeln!(f, "[{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{sec:02}] {line}");
+    }
+}
+
+/// Удаляет логи старше 30 дней.
+pub(crate) fn prune_old_logs() {
+    let dir = LOG_DIR.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if dir.is_empty() {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(Path::new(&dir).join("logs")) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_log = path.extension().and_then(|e| e.to_str()) == Some("log");
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .map(|age| age > Duration::from_secs(30 * 24 * 3600))
+            .unwrap_or(false);
+        if is_log && old {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// Записывает событие в журнал и показывает его в строке статуса окна.
+pub(crate) fn report(msg: impl Into<String>) {
+    let m = msg.into();
+    log(&m);
+    set_status(m);
+}
+
+pub(crate) static NOTIFY_ID: AtomicU32 = AtomicU32::new(0x7000);
+
+pub(crate) fn copy_wide(dst: &mut [u16], s: &str) {
+    let w: Vec<u16> = s.encode_utf16().collect();
+    let n = w.len().min(dst.len().saturating_sub(1));
+    dst[..n].copy_from_slice(&w[..n]);
+    dst[n] = 0;
+}
+
+/// Всплывающее уведомление Windows: на 10 секунд в трее появляется значок программы с сообщением.
+pub(crate) fn notify(title: &str, msg: &str) {
+    if !gui().cfg.notifications {
+        return;
+    }
+    let hwnd = MAIN_HWND.load(Ordering::Relaxed);
+    if hwnd == 0 {
+        return;
+    }
+    let t = translate(title);
+    let m = translate(msg);
+    let id = NOTIFY_ID.fetch_add(1, Ordering::Relaxed);
+    thread::spawn(move || unsafe {
+        let hinst = GetModuleHandleW(null());
+        let mut icon = LoadIconW(hinst, 1usize as *const u16);
+        if icon.is_null() {
+            icon = LoadIconW(null_mut(), 32512usize as *const u16); // IDI_APPLICATION
+        }
+
+        let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+        nid.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+        nid.hWnd = hwnd as HWND;
+        nid.uID = id;
+        nid.uFlags = 0x2 | 0x4 | 0x10; // NIF_ICON | NIF_TIP | NIF_INFO
+        nid.hIcon = icon;
+        copy_wide(&mut nid.szTip, "TGWS + Zapret Launcher");
+        copy_wide(&mut nid.szInfoTitle, &t);
+        copy_wide(&mut nid.szInfo, &m);
+        nid.dwInfoFlags = 0x1; // NIIF_INFO
+
+        if Shell_NotifyIconW(0, &nid) != 0 {
+            // NIM_ADD
+            thread::sleep(Duration::from_secs(10));
+            Shell_NotifyIconW(2, &nid); // NIM_DELETE
+        }
+    });
+}
+
+// ───────────────────────── Автозапуск ─────────────────────────
+
+pub(crate) fn run_schtasks(args: &[&str]) -> io::Result<std::process::Output> {
+    let mut cmd = Command::new("schtasks");
+    cmd.args(args);
+    hide_console_window(&mut cmd);
+    cmd.output()
+}
+
+pub(crate) fn autostart_task_exists() -> bool {
+    run_schtasks(&["/Query", "/TN", TASK_NAME])
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+/// true, если задача автозапуска уже указывает на этот exe (тогда её не нужно пересоздавать при каждом запуске).
+/// Если вывод schtasks не удалось сопоставить (например, путь с не-ASCII символами), вернёт false —
+/// задача просто будет перезаписана.
+pub(crate) fn autostart_task_points_here() -> bool {
+    let Ok(exe) = env::current_exe() else {
+        return false;
+    };
+    let Ok(out) = run_schtasks(&["/Query", "/TN", TASK_NAME, "/XML"]) else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .to_lowercase()
+        .contains(&exe.display().to_string().to_lowercase())
+}
+
+pub(crate) fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+pub(crate) fn build_task_xml(exe: &str, dir: &str, user: &str) -> String {
+    let command = xml_escape(&format!("\"{exe}\""));
+    let dir = xml_escape(dir);
+    let user = xml_escape(user);
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>TGWS + Zapret Launcher autostart</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>{user}</UserId>
+      <Delay>PT10S</Delay>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>{user}</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Enabled>true</Enabled>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{command}</Command>
+      <Arguments>--autostart</Arguments>
+      <WorkingDirectory>{dir}</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
+"#
+    )
+}
+
+pub(crate) fn set_autostart(enabled: bool) -> Result<(), String> {
+    if !enabled {
+        let _ = run_schtasks(&["/Delete", "/TN", TASK_NAME, "/F"]);
+        return Ok(());
+    }
+
+    let exe_path = env::current_exe().map_err(|e| format!("путь exe: {e}"))?;
+    let exe_str = exe_path.display().to_string();
+    let dir_str = exe_dir().display().to_string();
+
+    let username = env::var("USERNAME").unwrap_or_default();
+    let domain = env::var("USERDOMAIN").unwrap_or_default();
+    let user = if domain.is_empty() {
+        username
+    } else {
+        format!("{domain}\\{username}")
+    };
+
+    let xml = build_task_xml(&exe_str, &dir_str, &user);
+
+    let mut bytes: Vec<u8> = vec![0xFF, 0xFE];
+    for u in xml.encode_utf16() {
+        bytes.extend_from_slice(&u.to_le_bytes());
+    }
+
+    let xml_path = env::temp_dir().join("tgwszapret_task.xml");
+    fs::write(&xml_path, &bytes).map_err(|e| format!("временный xml: {e}"))?;
+
+    let xml_path_str = xml_path.display().to_string();
+    let result = run_schtasks(&["/Create", "/TN", TASK_NAME, "/XML", &xml_path_str, "/F"]);
+    let _ = fs::remove_file(&xml_path);
+
+    match result {
+        Ok(out) if out.status.success() => Ok(()),
+        Ok(out) => {
+            let err = String::from_utf8_lossy(&out.stderr);
+            Err(format!("ошибка автозапуска: {}", err.trim()))
+        }
+        Err(e) => Err(format!("schtasks: {e}")),
+    }
+}
+
+// ───────────────────────── Процессы ─────────────────────────
+
+/// Завершает все процессы с указанным именем exe (без запуска taskkill). true — если хоть один завершён.
+pub(crate) fn kill_process_by_name(exe_name: &str) -> bool {
+    if exe_name.trim().is_empty() {
+        return false;
+    }
+    let target = exe_name.to_lowercase();
+    let mut killed = false;
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        if Process32FirstW(snap, &mut entry) != 0 {
+            loop {
+                let len = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_lowercase();
+                if name == target {
+                    let h = OpenProcess(0x0001, 0, entry.th32ProcessID); // PROCESS_TERMINATE
+                    if !h.is_null() {
+                        if TerminateProcess(h, 1) != 0 {
+                            killed = true;
+                        }
+                        CloseHandle(h);
+                    }
+                }
+                if Process32NextW(snap, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snap);
+    }
+    killed
+}
+
+/// true, если запущен хотя бы один процесс из списка (один снимок списка процессов на все имена).
+pub(crate) fn any_process_running(names: &[&str]) -> bool {
+    let targets: Vec<String> = names
+        .iter()
+        .filter(|n| !n.trim().is_empty())
+        .map(|n| n.to_lowercase())
+        .collect();
+    if targets.is_empty() {
+        return false;
+    }
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut found = false;
+        if Process32FirstW(snap, &mut entry) != 0 {
+            loop {
+                let len = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_lowercase();
+                if targets.contains(&name) {
+                    found = true;
+                    break;
+                }
+                if Process32NextW(snap, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snap);
+        found
+    }
+}
+
+pub(crate) fn is_process_running(exe_name: &str) -> bool {
+    any_process_running(&[exe_name])
+}
+
+pub(crate) fn stop_windivert_service(service_name: &str) {
+    unsafe {
+        let scm = OpenSCManagerW(null(), null(), 0x0001); // SC_MANAGER_CONNECT
+        if scm.is_null() {
+            return;
+        }
+        let svc = OpenServiceW(scm, wide(service_name).as_ptr(), 0x0020); // SERVICE_STOP
+        if !svc.is_null() {
+            let mut status: SERVICE_STATUS = std::mem::zeroed();
+            ControlService(svc, 1, &mut status); // SERVICE_CONTROL_STOP
+            CloseServiceHandle(svc);
+        }
+        CloseServiceHandle(scm);
+    }
+}
+
+// ───────────────────────── Конфиг ─────────────────────────
+
+pub(crate) fn default_true() -> bool {
+    true
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub(crate) struct SavedConfig {
+    #[serde(default)]
+    pub(crate) english: bool,
+    #[serde(default)]
+    pub(crate) hotkeys: bool,
+    #[serde(default)]
+    pub(crate) autostart_components: bool,
+    #[serde(default = "default_hotkey_bindings")]
+    pub(crate) hotkey_bindings: [String; 3],
+    pub(crate) default_dir: String,
+    pub(crate) zapret_bat_path: String,
+    pub(crate) tgws_file_path: String,
+    pub(crate) use_zapret: bool,
+    pub(crate) use_tgws: bool,
+    #[serde(default)]
+    pub(crate) autostart: bool,
+    #[serde(default = "default_true")]
+    pub(crate) auto_update: bool,
+    #[serde(default)]
+    pub(crate) zapret_version: String,
+    #[serde(default)]
+    pub(crate) tgws_version: String,
+    #[serde(default = "default_true")]
+    pub(crate) auto_restart: bool,
+    #[serde(default = "default_true")]
+    pub(crate) notifications: bool,
+    #[serde(default = "default_true")]
+    pub(crate) check_app_updates: bool,
+    #[serde(default)]
+    pub(crate) skipped_app_version: String,
+    #[serde(default = "default_true")]
+    pub(crate) hide_console: bool,
+    #[serde(default)]
+    pub(crate) autostart_show_window: bool,
+    /// None — тема как в Windows; Some(true/false) — тёмная/светлая, выбранная кнопкой ☀/☾
+    #[serde(default)]
+    pub(crate) dark_mode: Option<bool>,
+    /// Имя .bat последней удачно подобранной стратегии (при следующем подборе проверяется первой)
+    #[serde(default)]
+    pub(crate) last_strategy: String,
+    /// Полностью чёрный фон в тёмной теме (для OLED-мониторов)
+    #[serde(default)]
+    pub(crate) oled: bool,
+    /// Останавливать zapret при включении VPN
+    #[serde(default)]
+    pub(crate) vpn_pause: bool,
+    /// Запускать zapret снова после отключения VPN
+    #[serde(default = "default_true")]
+    pub(crate) vpn_resume: bool,
+    /// Следить за доступностью сайтов и предлагать подбор стратегии
+    #[serde(default)]
+    pub(crate) site_watch: bool,
+    #[serde(default)]
+    pub(crate) zapret_prev_version: String,
+    #[serde(default)]
+    pub(crate) tgws_prev_version: String,
+    #[serde(default)]
+    pub(crate) zapret_prev_path: String,
+    #[serde(default)]
+    pub(crate) tgws_prev_path: String,
+    /// Версии, с которых откатились: автообновление их пропускает
+    #[serde(default)]
+    pub(crate) zapret_skip_version: String,
+    #[serde(default)]
+    pub(crate) tgws_skip_version: String,
+    /// Показывать слот своей программы в главном окне.
+    #[serde(default)]
+    pub(crate) custom_enabled: bool,
+    /// Независимая галочка запуска. В старых конфигах отсутствует (выкл.).
+    #[serde(default)]
+    pub(crate) custom_selected: bool,
+    #[serde(default)]
+    pub(crate) custom_path: String,
+    #[serde(default)]
+    pub(crate) custom_args: String,
+    /// Задержка после запуска zapret, секунд
+    #[serde(default = "default_custom_delay")]
+    pub(crate) custom_delay: u32,
+    /// Запускать с правами администратора (по умолчанию — без повышения прав)
+    #[serde(default)]
+    pub(crate) custom_admin: bool,
+    /// Закрывать свою программу при «Остановить всё»
+    #[serde(default)]
+    pub(crate) custom_stop: bool,
+}
+
+pub(crate) fn default_hotkey_bindings() -> [String; 3] {
+    ["Ctrl+Alt+F9", "Ctrl+Alt+F10", "Ctrl+Alt+F11"].map(str::to_string)
+}
+
+pub(crate) fn default_custom_delay() -> u32 {
+    5
+}
+
+impl Default for SavedConfig {
+    fn default() -> Self {
+        Self {
+            english: false,
+            hotkeys: false,
+            autostart_components: false,
+            hotkey_bindings: default_hotkey_bindings(),
+            default_dir: r"C:\tgwszapret".to_string(),
+            zapret_bat_path: String::new(),
+            tgws_file_path: String::new(),
+            use_zapret: true,
+            use_tgws: true,
+            autostart: false,
+            auto_update: true,
+            zapret_version: String::new(),
+            tgws_version: String::new(),
+            auto_restart: true,
+            notifications: true,
+            check_app_updates: true,
+            skipped_app_version: String::new(),
+            hide_console: true,
+            autostart_show_window: false,
+            dark_mode: None,
+            last_strategy: String::new(),
+            oled: false,
+            vpn_pause: false,
+            vpn_resume: true,
+            site_watch: false,
+            zapret_prev_version: String::new(),
+            tgws_prev_version: String::new(),
+            zapret_prev_path: String::new(),
+            tgws_prev_path: String::new(),
+            zapret_skip_version: String::new(),
+            tgws_skip_version: String::new(),
+            custom_enabled: false,
+            custom_selected: false,
+            custom_path: String::new(),
+            custom_args: String::new(),
+            custom_delay: 5,
+            custom_admin: false,
+            custom_stop: false,
+        }
+    }
+}
+
+pub(crate) fn config_path() -> PathBuf {
+    Path::new(CONFIG_DIR).join(CONFIG_FILE_NAME)
+}
+
+pub(crate) fn read_config(path: &Path) -> Option<SavedConfig> {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<SavedConfig>(&text).ok())
+}
+
+pub(crate) fn load_config() -> SavedConfig {
+    read_config(&config_path()).unwrap_or_default()
+}
+
+pub(crate) fn save_config(cfg: &SavedConfig) {
+    let Ok(json) = serde_json::to_string_pretty(cfg) else {
+        return;
+    };
+    let path = config_path();
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    // Сначала во временный файл, затем переименование — чтобы сбой не оставил наполовину записанный конфиг
+    let tmp = path.with_extension("json.tmp");
+    if fs::write(&tmp, &json).is_ok() && fs::rename(&tmp, &path).is_err() {
+        let _ = fs::write(&path, &json);
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
+/// Переносит конфиг, лежавший рядом с exe (старые версии), в C:\tgwszapret и удаляет старый файл.
+pub(crate) fn migrate_legacy_config() {
+    let new_path = config_path();
+    let old = exe_dir().join(CONFIG_FILE_NAME);
+    if norm_path(&old.display().to_string()) == norm_path(&new_path.display().to_string()) || !old.is_file() {
+        return;
+    }
+    if !new_path.exists() {
+        if let Some(cfg) = read_config(&old) {
+            save_config(&cfg);
+        }
+    }
+    if new_path.exists() {
+        let _ = fs::remove_file(&old);
+    }
+}
+
+pub(crate) fn tray_icon() -> Icon {
+    let size = unsafe { GetSystemMetrics(49) }.max(16) as u32; // SM_CXSMICON
+    Icon::from_resource(1, Some((size, size))).unwrap_or_else(|_| build_tray_icon_image())
+}
+
+pub(crate) fn build_tray_icon_image() -> Icon {
+    let width = 16u32;
+    let height = 16u32;
+    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+
+    for top_y in 0..height {
+        for x in 0..width {
+            let is_border = x == 0 || top_y == 0 || x == width - 1 || top_y == height - 1;
+            let vert_bar = (4..=5).contains(&x) && (3..=12).contains(&top_y);
+            let top_bar = (4..=11).contains(&x) && (3..=4).contains(&top_y);
+            let mid_bar = (4..=10).contains(&x) && (7..=8).contains(&top_y);
+            let bot_bar = (4..=11).contains(&x) && (11..=12).contains(&top_y);
+
+            let is_black = vert_bar || top_bar || mid_bar || bot_bar;
+            if is_black {
+                rgba.extend_from_slice(&[10, 10, 10, 255]);
+            } else if is_border {
+                rgba.extend_from_slice(&[210, 210, 210, 255]);
+            } else {
+                rgba.extend_from_slice(&[255, 255, 255, 255]);
+            }
+        }
+    }
+
+    Icon::from_rgba(rgba, width, height).expect("failed to create tray icon")
+}
+
+// ───────────────────────── Компоненты: запуск / остановка ─────────────────────────
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Component {
+    Zapret,
+    Tgws,
+}
+
+impl Component {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Component::Zapret => "zapret",
+            Component::Tgws => "tgwsproxy",
+        }
+    }
+    pub(crate) fn dir_name(self) -> &'static str {
+        self.label()
+    }
+    pub(crate) fn repo(self) -> &'static str {
+        match self {
+            Component::Zapret => "Flowseal/zapret-discord-youtube",
+            Component::Tgws => "Flowseal/tg-ws-proxy",
+        }
+    }
+}
+
+pub(crate) fn work_dir_for(default_dir: &str, target_path: &str) -> PathBuf {
+    Path::new(target_path)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(default_dir))
+}
+
+/// Скрывать консольное окно zapret (настройка «Скрывать окно консоли zapret»).
+pub(crate) static HIDE_CONSOLE: AtomicBool = AtomicBool::new(true);
+
+pub(crate) unsafe extern "system" fn hide_zapret_window_proc(hwnd: HWND, _lparam: LPARAM) -> i32 {
+    let mut buf = [0u16; 128];
+    let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+    if n > 0 && IsWindowVisible(hwnd) != 0 {
+        let title = String::from_utf16_lossy(&buf[..n as usize]).to_lowercase();
+        // Батники zapret открывают winws.exe в окне с заголовком «zapret: <имя стратегии>»
+        if title.starts_with("zapret:") {
+            ShowWindow(hwnd, 0); // SW_HIDE
+        }
+    }
+    1
+}
+
+/// Несколько секунд после запуска прячет окно консоли zapret (оно появляется не сразу).
+pub(crate) fn spawn_console_hider() {
+    thread::spawn(|| {
+        for _ in 0..40 {
+            unsafe {
+                EnumWindows(Some(hide_zapret_window_proc), 0);
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
+    });
+}
+
+pub(crate) fn launch_component(comp: Component, default_dir: &str, path: &str) -> Result<(), String> {
+    let work_dir = work_dir_for(default_dir, path);
+    match comp {
+        Component::Zapret => {
+            // raw_arg + двойные кавычки: иначе cmd ломается на путях вида "general (ALT).bat"
+            let mut cmd = Command::new("cmd");
+            cmd.raw_arg(format!("/D /C \"\"{path}\"\"")).current_dir(work_dir);
+            hide_console_window(&mut cmd);
+            let result = cmd.spawn().map(|_| ()).map_err(|e| e.to_string());
+            if result.is_ok() {
+                mark_launched(Component::Zapret);
+                if HIDE_CONSOLE.load(Ordering::Relaxed) {
+                    spawn_console_hider();
+                }
+            }
+            result
+        }
+        Component::Tgws => {
+            let mut cmd = Command::new(path);
+            cmd.current_dir(work_dir);
+            hide_console_window(&mut cmd);
+            let result = cmd.spawn().map(|_| ()).map_err(|e| e.to_string());
+            if result.is_ok() {
+                mark_launched(Component::Tgws);
+            }
+            result
+        }
+    }
+}
+
+/// Время последнего запуска каждого компонента: защищает от двойного запуска, пока процесс ещё не появился в списке.
+pub(crate) static LAUNCHED: Mutex<[Option<Instant>; 2]> = Mutex::new([None, None]);
+
+pub(crate) fn comp_index(comp: Component) -> usize {
+    match comp {
+        Component::Zapret => 0,
+        Component::Tgws => 1,
+    }
+}
+
+pub(crate) fn mark_launched(comp: Component) {
+    LAUNCHED.lock().unwrap_or_else(|e| e.into_inner())[comp_index(comp)] = Some(Instant::now());
+}
+
+pub(crate) fn clear_launched(comp: Component) {
+    LAUNCHED.lock().unwrap_or_else(|e| e.into_inner())[comp_index(comp)] = None;
+}
+
+pub(crate) fn recently_launched(comp: Component) -> bool {
+    LAUNCHED.lock().unwrap_or_else(|e| e.into_inner())[comp_index(comp)]
+        .map(|t| t.elapsed() < Duration::from_secs(8))
+        .unwrap_or(false)
+}
+
+/// Запущен сейчас или только что запускался (процесс мог ещё не появиться).
+pub(crate) fn component_active(comp: Component, tgws_name: &str) -> bool {
+    component_running(comp, tgws_name) || recently_launched(comp)
+}
+
+/// Процессы обхода zapret: winws.exe (zapret 1.x), winws64.exe и winws2.exe (zapret 2.x, ядро Lua).
+pub(crate) const ZAPRET_PROCESSES: [&str; 3] = ["winws.exe", "winws64.exe", "winws2.exe"];
+
+pub(crate) fn component_running(comp: Component, tgws_name: &str) -> bool {
+    match comp {
+        Component::Zapret => any_process_running(&ZAPRET_PROCESSES),
+        Component::Tgws => is_process_running(tgws_name),
+    }
+}
+
+pub(crate) fn stop_component(comp: Component, tgws_name: &str) -> bool {
+    clear_launched(comp);
+    match comp {
+        Component::Zapret => {
+            let mut killed = false;
+            for name in ZAPRET_PROCESSES {
+                if kill_process_by_name(name) {
+                    killed = true;
+                }
+            }
+            stop_windivert_service("windivert");
+            stop_windivert_service("windivert14");
+            killed
+        }
+        Component::Tgws => {
+            let a = kill_process_by_name(tgws_name);
+            let b = kill_process_by_name("TgWsProxy_windows.exe");
+            a || b
+        }
+    }
+}
+
+pub(crate) struct StartOutcome {
+    pub(crate) message: String,
+    pub(crate) zapret_ok: bool,
+    pub(crate) tgws_ok: bool,
+}
+
+pub(crate) fn start_failed(message: impl Into<String>) -> StartOutcome {
+    StartOutcome {
+        message: message.into(),
+        zapret_ok: false,
+        tgws_ok: false,
+    }
+}
+
+pub(crate) fn custom_launch_selected(cfg: &SavedConfig) -> bool {
+    cfg.custom_enabled && cfg.custom_selected
+}
+
+pub(crate) fn start_selected(cfg: &SavedConfig) -> StartOutcome {
+    let custom_selected = custom_launch_selected(cfg);
+    if !cfg.use_zapret && !cfg.use_tgws && !custom_selected {
+        return start_failed("Ничего не выбрано: отметь хотя бы один компонент.");
+    }
+
+    if custom_selected && (cfg.custom_path.trim().is_empty() || !Path::new(&cfg.custom_path).is_file()) {
+        return start_failed("Укажи существующий файл своей программы.");
+    }
+
+    if cfg.use_zapret {
+        if cfg.zapret_bat_path.trim().is_empty() {
+            return start_failed("Укажи путь к .bat файлу zapret (или нажми «Скачать / обновить zapret»).");
+        }
+        if !Path::new(&cfg.zapret_bat_path).is_file() {
+            return start_failed(format!("Не найден батник zapret: {}", cfg.zapret_bat_path));
+        }
+    }
+
+    if cfg.use_tgws {
+        if cfg.tgws_file_path.trim().is_empty() {
+            return start_failed("Укажи путь к файлу tgwsproxy (или нажми «Скачать / обновить tgwsproxy»).");
+        }
+        if !Path::new(&cfg.tgws_file_path).is_file() {
+            return start_failed(format!("Не найден файл tgwsproxy: {}", cfg.tgws_file_path));
+        }
+    }
+
+    let mut started: Vec<&str> = Vec::new();
+    let mut already: Vec<&str> = Vec::new();
+    let mut zapret_ok = false;
+    let mut tgws_ok = false;
+
+    if cfg.use_zapret {
+        if component_active(Component::Zapret, "") {
+            already.push("zapret");
+            zapret_ok = true;
+        } else if let Err(e) = launch_component(Component::Zapret, &cfg.default_dir, &cfg.zapret_bat_path) {
+            return start_failed(format!("Ошибка запуска zapret: {e}"));
+        } else {
+            started.push("zapret");
+            zapret_ok = true;
+        }
+    }
+
+    if cfg.use_tgws {
+        let name = file_name_of(&cfg.tgws_file_path);
+        if component_active(Component::Tgws, &name) {
+            already.push("tgwsproxy");
+            tgws_ok = true;
+        } else if let Err(e) = launch_component(Component::Tgws, &cfg.default_dir, &cfg.tgws_file_path) {
+            return StartOutcome {
+                message: format!("Ошибка запуска tgwsproxy: {e}"),
+                zapret_ok,
+                tgws_ok: false,
+            };
+        } else {
+            started.push("tgwsproxy");
+            tgws_ok = true;
+        }
+    }
+
+    let mut message = match (started.is_empty(), already.is_empty()) {
+        (false, true) => format!("Запущено: {}", started.join(" + ")),
+        (false, false) => format!("Запущено: {}. Уже запущен: {}", started.join(" + "), already.join(" + ")),
+        (true, false) => {
+            if already.len() == 1 {
+                format!("{} уже запущен.", already[0])
+            } else {
+                format!("{} уже запущены.", already.join(" и "))
+            }
+        }
+        (true, true) if custom_selected => "".to_string(),
+        (true, true) => "Нечего запускать.".to_string(),
+    };
+
+    if custom_selected && !cfg.custom_path.trim().is_empty() {
+        schedule_custom_launch(cfg);
+        if !message.is_empty() { message.push_str(". "); }
+        message.push_str(&format!("Своя программа: запуск через {} с", cfg.custom_delay));
+    }
+
+    StartOutcome {
+        message,
+        zapret_ok,
+        tgws_ok,
+    }
+}
+
+pub(crate) fn stop_all(cfg: &SavedConfig) -> String {
+    let name = file_name_of(&cfg.tgws_file_path);
+    stop_component(Component::Tgws, &name);
+    let killed = stop_component(Component::Zapret, "");
+    if cfg.custom_enabled && cfg.custom_stop && !cfg.custom_path.trim().is_empty() {
+        kill_process_by_name(&file_name_of(&cfg.custom_path));
+    }
+    if killed {
+        "Остановка выполнена (zapret и tgwsproxy остановлены).".to_string()
+    } else {
+        "Остановка выполнена.".to_string()
+    }
+}
+
+// ───────────────────────── Общее состояние приложения ─────────────────────────
+
+pub(crate) struct AppState {
+    pub(crate) cfg: SavedConfig,
+    pub(crate) status: String,
+    pub(crate) busy: bool,
+}
+
+pub(crate) static STATE: OnceLock<Mutex<AppState>> = OnceLock::new();
+
+pub(crate) fn gui() -> MutexGuard<'static, AppState> {
+    STATE
+        .get_or_init(|| {
+            Mutex::new(AppState {
+                cfg: load_config(),
+                status: "Готов к запуску.".to_string(),
+                busy: false,
+            })
+        })
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+pub(crate) static CONFIG_SAVE_LOCK: Mutex<()> = Mutex::new(());
+
+pub(crate) fn persist_gui() {
+    let _save = CONFIG_SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let cfg = gui().cfg.clone();
+    set_log_dir(&cfg.default_dir);
+    HIDE_CONSOLE.store(cfg.hide_console, Ordering::Relaxed);
+    save_config(&cfg);
+}
+
+pub(crate) fn set_status(msg: impl Into<String>) {
+    gui().status = msg.into();
+}
+
+// Сообщения скрытого окна-контроллера (живёт всё время работы процесса, принимает команды от потоков)
+pub(crate) const WM_APP_REFRESH: u32 = 0x8000 + 1;
+pub(crate) const WM_APP_OPEN: u32 = 0x8000 + 2;
+pub(crate) const WM_APP_QUIT: u32 = 0x8000 + 3;
+pub(crate) const WM_APP_TRAYMENU: u32 = 0x8000 + 4;
+
+pub(crate) static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
+pub(crate) static GUI_HWND: AtomicIsize = AtomicIsize::new(0);
+
+pub(crate) fn post_to_main(msg: u32) {
+    let h = MAIN_HWND.load(Ordering::Relaxed);
+    if h != 0 {
+        unsafe {
+            PostMessageW(h as HWND, msg, 0, 0);
+        }
+    }
+}
+
+pub(crate) fn post_refresh() {
+    post_to_main(WM_APP_REFRESH);
+}
+
+pub(crate) struct UpdateMode {
+    pub(crate) install_unmanaged: bool,
+    pub(crate) respect_flags: bool,
+    pub(crate) verbose: bool,
+}
+
+/// Выполняется в фоновом потоке. Статус и прогресс видны в окне (если оно открыто).
+pub(crate) fn run_updates(comps: &[Component], mode: UpdateMode) {
+    {
+        let mut g = gui();
+        if g.busy {
+            if mode.verbose {
+                g.status = "Загрузка уже выполняется, подожди немного.".to_string();
+            }
+            drop(g);
+            post_refresh();
+            return;
+        }
+        g.busy = true;
+    }
+    post_refresh();
+
+    for &comp in comps {
+        let cfg = gui().cfg.clone();
+        if mode.respect_flags {
+            if !cfg.auto_update {
+                break;
+            }
+            let used = match comp {
+                Component::Zapret => cfg.use_zapret,
+                Component::Tgws => cfg.use_tgws,
+            };
+            if !used {
+                continue;
+            }
+        }
+
+        if mode.verbose {
+            set_status(format!("Проверяю последний релиз {}...", comp.label()));
+            post_refresh();
+        }
+
+        let progress = |s: String| {
+            set_status(s);
+            post_refresh();
+        };
+
+        match update_component(comp, &cfg, mode.install_unmanaged, &progress) {
+            Ok(r) => {
+                {
+                    let mut g = gui();
+                    if r.changed {
+                        apply_result(&mut g.cfg, comp, &r);
+                    }
+                    if mode.verbose || r.changed {
+                        g.status = r.message.clone();
+                    }
+                }
+                if r.changed {
+                    persist_gui();
+                    log(&r.message);
+                    notify("Обновление", &r.message);
+                } else if mode.verbose {
+                    log(&r.message);
+                }
+            }
+            Err(e) => {
+                let msg = format!("Не удалось обновить {}: {e}", comp.label());
+                log(&msg);
+                set_status(msg);
+            }
+        }
+        post_refresh();
+    }
+
+    gui().busy = false;
+    post_refresh();
+}
+
+// Какие компоненты пользователь запустил и хочет держать запущенными (для автоперезапуска)
+pub(crate) static WANT_ZAPRET: AtomicBool = AtomicBool::new(false);
+pub(crate) static WANT_TGWS: AtomicBool = AtomicBool::new(false);
+// «Остановить всё» прерывает подбор стратегии
+pub(crate) static CANCEL: AtomicBool = AtomicBool::new(false);
+pub(crate) static SELECTING: AtomicBool = AtomicBool::new(false);
+
+pub(crate) static START_STOP_LOCK: Mutex<()> = Mutex::new(());
+
+pub(crate) fn do_start() {
+    start_with_options(false);
+}
+
+pub(crate) fn start_with_options(automatic: bool) {
+    let _operation = START_STOP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if SELECTING.load(Ordering::Relaxed) {
+        set_status("Идёт подбор стратегии — подожди или нажми «Остановить всё».");
+        post_refresh();
+        return;
+    }
+    let mut cfg = {
+        let mut g = gui();
+        if g.busy {
+            drop(g);
+            report("Сейчас выполняется другая операция, подожди немного.");
+            post_refresh();
+            return;
+        }
+        if automatic && !g.cfg.autostart_components {
+            return;
+        }
+        g.busy = true;
+        g.cfg.clone()
+    };
+    if automatic {
+        // Windows logon starts only the selected components, not an arbitrary custom program.
+        cfg.custom_enabled = false;
+        log("Автозапуск выбранных компонентов");
+    }
+    let out = if automatic {
+        // Missing files for one selected component must not prevent starting the other.
+        let mut messages = Vec::new();
+        let mut zapret_ok = false;
+        let mut tgws_ok = false;
+        for (z, t) in [(true, false), (false, true)] {
+            if (z && !cfg.use_zapret) || (t && !cfg.use_tgws) { continue; }
+            let mut one = cfg.clone();
+            one.use_zapret = z;
+            one.use_tgws = t;
+            let out = start_selected(&one);
+            zapret_ok |= out.zapret_ok;
+            tgws_ok |= out.tgws_ok;
+            messages.push(out.message);
+        }
+        StartOutcome { message: if messages.is_empty() { "Нечего запускать.".into() } else { messages.join(" | ") }, zapret_ok, tgws_ok }
+    } else { start_selected(&cfg) };
+    WANT_ZAPRET.store(out.zapret_ok, Ordering::Relaxed);
+    WANT_TGWS.store(out.tgws_ok, Ordering::Relaxed);
+    // Если окна нет (запуск из трея) — сообщаем результат уведомлением
+    if GUI_HWND.load(Ordering::Relaxed) == 0 {
+        notify("Запуск", &out.message);
+    }
+    report(out.message);
+    gui().busy = false;
+    post_refresh();
+}
+
+pub(crate) fn do_stop() {
+    CANCEL.store(true, Ordering::Relaxed);
+    let _operation = START_STOP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    CUSTOM_LAUNCH_GENERATION.fetch_add(1, Ordering::SeqCst);
+    PAUSED_BY_VPN.store(false, Ordering::Relaxed);
+    WANT_ZAPRET.store(false, Ordering::Relaxed);
+    WANT_TGWS.store(false, Ordering::Relaxed);
+    let cfg = gui().cfg.clone();
+    let msg = stop_all(&cfg);
+    report(msg);
+    post_refresh();
+}
+
+// ───────────────────────── Автоперезапуск при падении ─────────────────────────
+
+pub(crate) fn watchdog_loop() {
+    let mut history: [Vec<Instant>; 2] = [Vec::new(), Vec::new()];
+    loop {
+        thread::sleep(Duration::from_secs(10));
+
+        // Ничего не запущено через программу — контролировать нечего (не копируем конфиг и не берём блокировку)
+        if !WANT_ZAPRET.load(Ordering::Relaxed) && !WANT_TGWS.load(Ordering::Relaxed) {
+            continue;
+        }
+
+        let (cfg, busy) = {
+            let g = gui();
+            (g.cfg.clone(), g.busy)
+        };
+        // Во время обновления / подбора компоненты останавливаются намеренно
+        if busy || !cfg.auto_restart {
+            continue;
+        }
+
+        for (idx, comp) in [Component::Zapret, Component::Tgws].into_iter().enumerate() {
+            let (want, path, name) = match comp {
+                Component::Zapret => (
+                    WANT_ZAPRET.load(Ordering::Relaxed),
+                    cfg.zapret_bat_path.clone(),
+                    String::new(),
+                ),
+                Component::Tgws => (
+                    WANT_TGWS.load(Ordering::Relaxed),
+                    cfg.tgws_file_path.clone(),
+                    file_name_of(&cfg.tgws_file_path),
+                ),
+            };
+            if !want || component_running(comp, &name) {
+                continue;
+            }
+
+            history[idx].retain(|t| t.elapsed() < Duration::from_secs(600));
+            if history[idx].len() >= 5 {
+                match comp {
+                    Component::Zapret => WANT_ZAPRET.store(false, Ordering::Relaxed),
+                    Component::Tgws => WANT_TGWS.store(false, Ordering::Relaxed),
+                }
+                history[idx].clear();
+                let msg = format!(
+                    "{} постоянно падает (5 перезапусков за 10 минут) — автоперезапуск отключён.",
+                    comp.label()
+                );
+                report(msg.clone());
+                notify("Автоперезапуск", &msg);
+                post_refresh();
+                continue;
+            }
+            history[idx].push(Instant::now());
+
+            if !Path::new(&path).is_file() {
+                match comp {
+                    Component::Zapret => WANT_ZAPRET.store(false, Ordering::Relaxed),
+                    Component::Tgws => WANT_TGWS.store(false, Ordering::Relaxed),
+                }
+                report(format!("{}: файл запуска не найден, автоперезапуск отключён.", comp.label()));
+                post_refresh();
+                continue;
+            }
+
+            match launch_component(comp, &cfg.default_dir, &path) {
+                Ok(()) => {
+                    let msg = format!("{} остановился — запущен заново.", comp.label());
+                    report(msg.clone());
+                    notify("Автоперезапуск", &msg);
+                    post_refresh();
+                    thread::sleep(Duration::from_secs(6));
+                }
+                Err(e) => {
+                    report(format!("Не удалось перезапустить {}: {e}", comp.label()));
+                    post_refresh();
+                }
+            }
+        }
+    }
+}
+
+// ───────────────────────── VPN: приостановка zapret ─────────────────────────
+
+/// zapret остановлен программой из-за включённого VPN (и будет возвращён после его отключения)
+pub(crate) static PAUSED_BY_VPN: AtomicBool = AtomicBool::new(false);
+/// Интернет-трафик сейчас идёт через VPN
+pub(crate) static VPN_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Признаки VPN-адаптера в его описании.
+pub(crate) const VPN_HINTS: &[&str] = &[
+    "wintun",
+    "wireguard",
+    "amnezia",
+    "tap-windows",
+    "tap-win32",
+    "openvpn",
+    "nordlynx",
+    "nordvpn",
+    "expressvpn",
+    "protonvpn",
+    "proton",
+    "mullvad",
+    "windscribe",
+    "surfshark",
+    "warp",
+    "tailscale",
+    "zerotier",
+    "hamachi",
+    "radmin",
+    "sing-tun",
+    "meta tunnel",
+    "clash",
+    "v2ray",
+    "xray",
+    "hiddify",
+    "outline",
+    "vpn",
+    "wan miniport (l2tp)",
+    "wan miniport (pptp)",
+    "wan miniport (sstp)",
+    "wan miniport (ikev2)",
+];
+
+/// Адаптеры, которые VPN не считаются (виртуальные машины, PPPoE провайдера и т.п.).
+pub(crate) const NOT_VPN: &[&str] = &[
+    "hyper-v", "vmware", "virtualbox", "vethernet", "loopback", "pppoe", "teredo", "6to4", "isatap", "ip-https",
+];
+
+/// Если интернет-трафик идёт через VPN-адаптер, возвращает его описание. Смотрим именно на адаптер, через который
+/// идёт маршрут в интернет, а не просто на наличие VPN-адаптеров в системе (иначе были бы ложные срабатывания
+/// от Hyper-V, Docker, VirtualBox).
+pub(crate) fn detect_vpn() -> Option<String> {
+    unsafe {
+        let mut index: u32 = 0;
+        if GetBestInterface(0x0101_0101, &mut index) != 0 {
+            return None;
+        }
+        let mut row: MIB_IFROW = std::mem::zeroed();
+        row.dwIndex = index;
+        if GetIfEntry(&mut row) != 0 {
+            return None;
+        }
+        let len = (row.dwDescrLen as usize).min(row.bDescr.len());
+        let raw = String::from_utf8_lossy(&row.bDescr[..len]).to_string();
+        let descr = raw.trim_end_matches('\0').trim().to_string();
+        let lower = descr.to_lowercase();
+        if NOT_VPN.iter().any(|k| lower.contains(k)) {
+            return None;
+        }
+        let tunnel_type = row.dwType == 131; // IF_TYPE_TUNNEL
+        if tunnel_type || VPN_HINTS.iter().any(|k| lower.contains(k)) {
+            Some(if descr.is_empty() { "VPN".to_string() } else { descr })
+        } else {
+            None
+        }
+    }
+}
+
+/// Раз в несколько секунд проверяет VPN. Реагирует только на включение и выключение: если пользователь
+/// сам запустил zapret при включённом VPN, программа его не трогает.
+pub(crate) fn vpn_monitor_loop() {
+    let mut was_active = false;
+    loop {
+        thread::sleep(Duration::from_secs(5));
+
+        let (pause, resume) = {
+            let g = gui();
+            (g.cfg.vpn_pause, g.cfg.vpn_resume)
+        };
+        let detected = detect_vpn();
+        let active = detected.is_some();
+        VPN_ACTIVE.store(active, Ordering::Relaxed);
+        if active == was_active {
+            continue;
+        }
+        was_active = active;
+
+        if active {
+            if !pause || SELECTING.load(Ordering::Relaxed) {
+                continue;
+            }
+            if component_running(Component::Zapret, "") {
+                let name = detected.unwrap_or_default();
+                stop_component(Component::Zapret, "");
+                WANT_ZAPRET.store(false, Ordering::Relaxed);
+                PAUSED_BY_VPN.store(true, Ordering::Relaxed);
+                let msg = format!("Включён VPN ({name}): zapret приостановлен");
+                report(msg.clone());
+                notify("VPN", &msg);
+                post_refresh();
+            }
+        } else if PAUSED_BY_VPN.swap(false, Ordering::Relaxed) {
+            if resume {
+                let cfg = gui().cfg.clone();
+                if Path::new(&cfg.zapret_bat_path).is_file()
+                    && launch_component(Component::Zapret, &cfg.default_dir, &cfg.zapret_bat_path).is_ok()
+                {
+                    WANT_ZAPRET.store(true, Ordering::Relaxed);
+                    let msg = "VPN отключён: zapret запущен снова";
+                    report(msg);
+                    notify("VPN", msg);
+                } else {
+                    report("VPN отключён, но запустить zapret не удалось");
+                }
+            } else {
+                report("VPN отключён. zapret остаётся выключенным (запусти его вручную)");
+            }
+            post_refresh();
+        }
+    }
+}
+
+// ───────────────────────── фоновая проверка сайтов ─────────────────────────
+
+/// true, если открылся хотя бы один из ключевых сайтов (Discord, YouTube, SoundCloud).
+pub(crate) fn key_sites_ok() -> bool {
+    probe_indices(&QUICK_PROBES, 4).iter().any(|ok| *ok)
+}
+
+/// Раз в 10 минут проверяет, что при запущенном zapret открываются ключевые сайты. Если не открывается ни один
+/// (дважды подряд) — предлагает подобрать стратегию заново. Предложение не чаще раза в 3 часа.
+pub(crate) fn site_watch_loop() {
+    let mut last_prompt: Option<Instant> = None;
+    thread::sleep(Duration::from_secs(120));
+    loop {
+        thread::sleep(Duration::from_secs(600));
+
+        let (enabled, busy) = {
+            let g = gui();
+            (g.cfg.site_watch, g.busy)
+        };
+        if !enabled
+            || busy
+            || SELECTING.load(Ordering::Relaxed)
+            || PAUSED_BY_VPN.load(Ordering::Relaxed)
+            || VPN_ACTIVE.load(Ordering::Relaxed)
+            || !WANT_ZAPRET.load(Ordering::Relaxed)
+            || !component_running(Component::Zapret, "")
+        {
+            continue;
+        }
+        if let Some(t) = last_prompt {
+            if t.elapsed() < Duration::from_secs(3 * 3600) {
+                continue;
+            }
+        }
+        // Нет интернета вообще — это не вина zapret, ничего не предлагаем
+        if !probe_url("https://www.msftconnecttest.com/connecttest.txt", 4) {
+            continue;
+        }
+        if key_sites_ok() {
+            continue;
+        }
+        thread::sleep(Duration::from_secs(60));
+        if key_sites_ok() {
+            continue;
+        }
+
+        last_prompt = Some(Instant::now());
+        log("Фоновая проверка: при запущенном zapret не открывается ни один ключевой сайт");
+        let text = "Похоже, Discord, YouTube и SoundCloud перестали открываться при запущенном zapret (например, после смены провайдера или сети).\n\nПодобрать стратегию заново?";
+        if message_box("Проверка сайтов", text, BOX_ASK) == 6 {
+            run_autoselect();
+        }
+    }
+}
+
+// ───────────────────────── откат версий ─────────────────────────
+
+pub(crate) fn run_rollback(comp: Component) {
+    {
+        let mut g = gui();
+        if g.busy {
+            g.status = "Сейчас выполняется другая операция, подожди немного.".to_string();
+            drop(g);
+            post_refresh();
+            return;
+        }
+        g.busy = true;
+    }
+    post_refresh();
+
+    let cfg = gui().cfg.clone();
+    set_status(format!("Откатываю {}...", comp.label()));
+    post_refresh();
+
+    match rollback_component(comp, &cfg) {
+        Ok(r) => {
+            {
+                let mut g = gui();
+                apply_rollback(&mut g.cfg, comp, &r);
+                g.status = r.message.clone();
+            }
+            persist_gui();
+            log(&r.message);
+            notify("Откат версии", &r.message);
+        }
+        Err(e) => {
+            report(format!("Не удалось откатить {}: {e}", comp.label()));
+        }
+    }
+
+    gui().busy = false;
+    post_refresh();
+}
+
+// ───────────────────────── своя программа ─────────────────────────
+
+/// Запускает пользовательскую программу. По умолчанию — без повышения прав (наша программа работает от
+/// администратора, а запущенное ею наследует эти права, поэтому здесь запуск идёт через проводник Windows).
+pub(crate) fn launch_custom(cfg: &SavedConfig) -> Result<(), String> {
+    let path = cfg.custom_path.trim();
+    if path.is_empty() || !Path::new(path).is_file() {
+        return Err(format!("файл не найден: {path}"));
+    }
+    let args = cfg.custom_args.trim();
+    let work_dir = work_dir_for(&cfg.default_dir, path);
+
+    if cfg.custom_admin {
+        let mut cmd = Command::new(path);
+        if !args.is_empty() {
+            cmd.raw_arg(args);
+        }
+        cmd.current_dir(work_dir);
+        return cmd.spawn().map(|_| ()).map_err(|e| e.to_string());
+    }
+
+    let mut cmd = if args.is_empty() {
+        let mut c = Command::new("explorer.exe");
+        c.arg(path);
+        c
+    } else {
+        // runas /trustlevel:0x20000 — запуск с обычными правами пользователя
+        let mut c = Command::new("runas.exe");
+        c.raw_arg(format!("/trustlevel:0x20000 \"\"{path}\" {args}\""));
+        c
+    };
+    hide_console_window(&mut cmd);
+    cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Запускает свою программу в фоне через заданную задержку (не блокирует запуск zapret).
+pub(crate) static CUSTOM_LAUNCH_GENERATION: AtomicU32 = AtomicU32::new(0);
+
+pub(crate) fn schedule_custom_launch(cfg: &SavedConfig) {
+    let generation = CUSTOM_LAUNCH_GENERATION.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+    let cfg = cfg.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_secs(cfg.custom_delay as u64));
+        let _operation = START_STOP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if CUSTOM_LAUNCH_GENERATION.load(Ordering::SeqCst) != generation { return; }
+        { let g = gui(); if !custom_launch_selected(&g.cfg) || g.cfg.custom_path != cfg.custom_path { return; } }
+        let name = file_name_of(&cfg.custom_path);
+        if is_process_running(&name) {
+            log(&format!("Своя программа уже запущена: {name}"));
+            return;
+        }
+        match launch_custom(&cfg) {
+            Ok(()) => log(&format!(
+                "Запущена своя программа: {}{}",
+                cfg.custom_path,
+                if cfg.custom_admin { " (с правами администратора)" } else { "" }
+            )),
+            Err(e) => {
+                report(format!("Не удалось запустить свою программу: {e}"));
+                post_refresh();
+            }
+        }
+    });
+}
+
+// Current process ages, independent of the launcher window or launcher restarts.
+// A missing age means a process was found but its creation time was inaccessible.
+pub(crate) fn component_ages(tgws_name: &str) -> [(bool, Option<u64>); 2] {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::GetProcessTimes;
+    let mut result = [(false, None::<u64>); 2];
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .ok().map(|d| d.as_secs().saturating_add(11_644_473_600));
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE { return result; }
+        let mut e: PROCESSENTRY32W = std::mem::zeroed();
+        e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        if Process32FirstW(snap, &mut e) != 0 {
+            loop {
+                let len = e.szExeFile.iter().position(|&x| x == 0).unwrap_or(e.szExeFile.len());
+                let name = String::from_utf16_lossy(&e.szExeFile[..len]);
+                let index = if ZAPRET_PROCESSES.iter().any(|n| name.eq_ignore_ascii_case(n)) {
+                    Some(0)
+                } else if !tgws_name.is_empty() && name.eq_ignore_ascii_case(tgws_name) {
+                    Some(1)
+                } else { None };
+                if let Some(i) = index {
+                    result[i].0 = true;
+                    let h = OpenProcess(0x1000, 0, e.th32ProcessID); // PROCESS_QUERY_LIMITED_INFORMATION
+                    if !h.is_null() {
+                        let (mut created, mut exit, mut kernel, mut user): (FILETIME, FILETIME, FILETIME, FILETIME) = std::mem::zeroed();
+                        if GetProcessTimes(h, &mut created, &mut exit, &mut kernel, &mut user) != 0 {
+                            let ticks = ((created.dwHighDateTime as u64) << 32) | created.dwLowDateTime as u64;
+                            if let Some(now) = now {
+                                let age = now.saturating_sub(ticks / 10_000_000);
+                                // Oldest matching live process if multiple copies are running.
+                                result[i].1 = Some(result[i].1.map_or(age, |old| old.max(age)));
+                            }
+                        }
+                        CloseHandle(h);
+                    }
+                }
+                if Process32NextW(snap, &mut e) == 0 { break; }
+            }
+        }
+        CloseHandle(snap);
+    }
+    result
+}
+
+pub(crate) fn format_uptime(seconds: u64) -> String {
+    format!("{:02}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60)
+}
+
+pub(crate) fn latest_log_text() -> String {
+    use std::io::{Seek, SeekFrom};
+    let dir = LOG_DIR.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let (y, m, d, _, _, _) = local_time_parts();
+    let path = Path::new(&dir).join("logs").join(format!("tgwszapret-{y:04}-{m:02}-{d:02}.log"));
+    let _guard = LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(mut f) = File::open(path) else { return String::new(); };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let start = len.saturating_sub(128 * 1024);
+    if f.seek(SeekFrom::Start(start)).is_err() { return String::new(); }
+    let mut data = Vec::new();
+    if f.take(128 * 1024).read_to_end(&mut data).is_err() { return String::new(); }
+    if start > 0 {
+        if let Some(i) = data.iter().position(|&b| b == b'\n') { data.drain(..=i); }
+    }
+    String::from_utf8_lossy(&data).replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
+#[cfg(test)]
+mod feature_tests {
+    use super::*;
+    #[test]
+    fn uptime_format() {
+        assert_eq!(format_uptime(0), "00:00:00");
+        assert_eq!(format_uptime(3661), "01:01:01");
+        assert_eq!(format_uptime(90061), "25:01:01");
+    }
+    #[test]
+    fn migration_defaults() {
+        let mut value = serde_json::to_value(SavedConfig::default()).unwrap();
+        for key in ["english", "hotkeys", "autostart_components", "hotkey_bindings", "custom_selected"] {
+            value.as_object_mut().unwrap().remove(key);
+        }
+        let cfg: SavedConfig = serde_json::from_value(value).unwrap();
+        assert_eq!(cfg.hotkey_bindings, default_hotkey_bindings());
+        assert!(!cfg.english && !cfg.hotkeys && !cfg.autostart_components);
+        assert!(!cfg.custom_enabled && !cfg.custom_selected);
+    }
+    #[test]
+    fn custom_slot_visibility_and_selection_are_independent() {
+        let mut cfg = SavedConfig::default();
+        cfg.custom_enabled = true;
+        assert!(!custom_launch_selected(&cfg));
+        cfg.custom_selected = true;
+        assert!(custom_launch_selected(&cfg));
+        cfg.custom_enabled = false;
+        assert!(!custom_launch_selected(&cfg));
+    }
+}

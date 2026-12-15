@@ -1,9 +1,12 @@
 [package]
 name = "tgwszapret"
-version = "4.0.0"
+version = "5.0.0"
 edition = "2024"
 description = "TGWS + Zapret Launcher: запуск и автообновление zapret и tgwsproxy из трея"
 authors = ["fan4ez231"]
+license = "MIT"
+repository = "https://github.com/fan4ez/TgWsZapret"
+readme = "README.md"
 
 [dependencies]
 rfd = { version = "0.15", default-features = false }
@@ -20,6 +23,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_Graphics_Gdi",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Shell",
+    "Win32_NetworkManagement_IpHelper",
     "Win32_System_Services",
     "Win32_System_SystemInformation",
     "Win32_System_Diagnostics_ToolHelp",
