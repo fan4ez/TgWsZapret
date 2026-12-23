@@ -2,7 +2,7 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 
 //! Один процесс: иконка в трее + окно на нативном Win32, которое создаётся по требованию
-//! и уничтожается при закрытии. Тема окна (светлая/тёмная) берётся из настроек Windows.
+//! и уничтожается при закрытии. Тема окна поддерживает системный режим и ручной выбор.
 //!
 //! Zapret и tgwsproxy скачиваются из GitHub Releases (latest) — ссылки на версии нигде не зашиты.
 
@@ -122,6 +122,7 @@ const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 3600);
 
 mod base;
 mod net;
+mod roblox;
 mod ui;
 
 use base::*;
@@ -189,6 +190,7 @@ fn run_app(autostart_launch: bool, after_update: bool) {
         let cfg = gui().cfg.clone();
         if cfg.use_zapret && component_running(Component::Zapret, "") {
             WANT_ZAPRET.store(true, Ordering::Relaxed);
+            roblox::start_dns_fallback();
         }
         if cfg.use_tgws && component_running(Component::Tgws, &file_name_of(&cfg.tgws_file_path)) {
             WANT_TGWS.store(true, Ordering::Relaxed);
@@ -202,7 +204,7 @@ fn run_app(autostart_launch: bool, after_update: bool) {
         notify("Обновление программы", &msg);
     }
 
-    // Меню по правому клику рисуется самой программой (см. show_tray_menu), чтобы оно следовало светлой/тёмной теме
+    // Меню по правому клику использует текущую тему приложения.
     TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| match event {
         TrayIconEvent::DoubleClick { .. } => post_to_main(WM_APP_OPEN),
         TrayIconEvent::Click {

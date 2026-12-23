@@ -301,49 +301,7 @@ pub(crate) fn set_autostart(enabled: bool) -> Result<(), String> {
 
 // ───────────────────────── Процессы ─────────────────────────
 
-/// Завершает все процессы с указанным именем exe (без запуска taskkill). true — если хоть один завершён.
-pub(crate) fn kill_process_by_name(exe_name: &str) -> bool {
-    if exe_name.trim().is_empty() {
-        return false;
-    }
-    let target = exe_name.to_lowercase();
-    let mut killed = false;
-    unsafe {
-        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snap == INVALID_HANDLE_VALUE {
-            return false;
-        }
-        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
-        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-        if Process32FirstW(snap, &mut entry) != 0 {
-            loop {
-                let len = entry
-                    .szExeFile
-                    .iter()
-                    .position(|&c| c == 0)
-                    .unwrap_or(entry.szExeFile.len());
-                let name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_lowercase();
-                if name == target {
-                    let h = OpenProcess(0x0001, 0, entry.th32ProcessID); // PROCESS_TERMINATE
-                    if !h.is_null() {
-                        if TerminateProcess(h, 1) != 0 {
-                            killed = true;
-                        }
-                        CloseHandle(h);
-                    }
-                }
-                if Process32NextW(snap, &mut entry) == 0 {
-                    break;
-                }
-            }
-        }
-        CloseHandle(snap);
-    }
-    killed
-}
-
-/// true, если запущен хотя бы один процесс из списка (один снимок списка процессов на все имена).
-pub(crate) fn any_process_running(names: &[&str]) -> bool {
+fn find_process(names: &[&str], mut on_match: impl FnMut(u32) -> bool) -> bool {
     let targets: Vec<String> = names
         .iter()
         .filter(|n| !n.trim().is_empty())
@@ -368,7 +326,7 @@ pub(crate) fn any_process_running(names: &[&str]) -> bool {
                     .position(|&c| c == 0)
                     .unwrap_or(entry.szExeFile.len());
                 let name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_lowercase();
-                if targets.contains(&name) {
+                if targets.contains(&name) && on_match(entry.th32ProcessID) {
                     found = true;
                     break;
                 }
@@ -380,6 +338,55 @@ pub(crate) fn any_process_running(names: &[&str]) -> bool {
         CloseHandle(snap);
         found
     }
+}
+
+pub(crate) fn any_process_running(names: &[&str]) -> bool {
+    find_process(names, |_| true)
+}
+
+fn kill_processes(names: &[&str], path: Option<&Path>) -> bool {
+    use windows_sys::Win32::System::Threading::{
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW,
+    };
+
+    let mut terminated = false;
+    let mut image = Vec::new();
+    find_process(names, |pid| {
+        if pid == std::process::id() {
+            return false;
+        }
+        unsafe {
+            let access = PROCESS_TERMINATE | if path.is_some() {
+                PROCESS_QUERY_LIMITED_INFORMATION
+            } else {
+                0
+            };
+            let process = OpenProcess(access, 0, pid);
+            if process.is_null() {
+                return false;
+            }
+            let path_matches = path.is_none_or(|target| {
+                image.resize(32_768, 0);
+                let mut len = image.len() as u32;
+                QueryFullProcessImageNameW(process, 0, image.as_mut_ptr(), &mut len) != 0
+                    && fs::canonicalize(String::from_utf16_lossy(&image[..len as usize]))
+                        .is_ok_and(|actual| actual == target)
+            });
+            if path_matches && TerminateProcess(process, 1) != 0 {
+                terminated = true;
+            }
+            CloseHandle(process);
+        }
+        false
+    });
+    terminated
+}
+
+fn stop_custom_program(cfg: &SavedConfig) -> bool {
+    fs::canonicalize(cfg.custom_path.trim()).is_ok_and(|target| {
+        let name = target.file_name().and_then(|name| name.to_str()).unwrap_or("");
+        kill_processes(&[name], Some(&target))
+    })
 }
 
 pub(crate) fn is_process_running(exe_name: &str) -> bool {
@@ -443,7 +450,7 @@ pub(crate) struct SavedConfig {
     pub(crate) hide_console: bool,
     #[serde(default)]
     pub(crate) autostart_show_window: bool,
-    /// None — тема как в Windows; Some(true/false) — тёмная/светлая, выбранная кнопкой ☀/☾
+    /// None — тема как в Windows; Some(true/false) — тёмная/светлая тема
     #[serde(default)]
     pub(crate) dark_mode: Option<bool>,
     /// Имя .bat последней удачно подобранной стратегии (при следующем подборе проверяется первой)
@@ -452,6 +459,8 @@ pub(crate) struct SavedConfig {
     /// Полностью чёрный фон в тёмной теме (для OLED-мониторов)
     #[serde(default)]
     pub(crate) oled: bool,
+    #[serde(default)]
+    pub(crate) roblox_dns: bool,
     /// Останавливать zapret при включении VPN
     #[serde(default)]
     pub(crate) vpn_pause: bool,
@@ -528,6 +537,7 @@ impl Default for SavedConfig {
             dark_mode: None,
             last_strategy: String::new(),
             oled: false,
+            roblox_dns: false,
             vpn_pause: false,
             vpn_resume: true,
             site_watch: false,
@@ -697,30 +707,29 @@ pub(crate) fn launch_component(comp: Component, default_dir: &str, path: &str) -
             let mut cmd = Command::new("cmd");
             cmd.raw_arg(format!("/D /C \"\"{path}\"\"")).current_dir(work_dir);
             hide_console_window(&mut cmd);
-            let result = cmd.spawn().map(|_| ()).map_err(|e| e.to_string());
-            if result.is_ok() {
-                mark_launched(Component::Zapret);
-                if HIDE_CONSOLE.load(Ordering::Relaxed) {
-                    spawn_console_hider();
-                }
+            let child = cmd.spawn().map_err(|e| e.to_string())?;
+            mark_launched(comp, child);
+            if HIDE_CONSOLE.load(Ordering::Relaxed) {
+                spawn_console_hider();
             }
-            result
         }
         Component::Tgws => {
             let mut cmd = Command::new(path);
             cmd.current_dir(work_dir);
             hide_console_window(&mut cmd);
-            let result = cmd.spawn().map(|_| ()).map_err(|e| e.to_string());
-            if result.is_ok() {
-                mark_launched(Component::Tgws);
-            }
-            result
+            let child = cmd.spawn().map_err(|e| e.to_string())?;
+            mark_launched(comp, child);
         }
     }
+    Ok(())
 }
 
-/// Время последнего запуска каждого компонента: защищает от двойного запуска, пока процесс ещё не появился в списке.
-pub(crate) static LAUNCHED: Mutex<[Option<Instant>; 2]> = Mutex::new([None, None]);
+struct ComponentLaunch {
+    child: std::process::Child,
+    started_at: Instant,
+}
+
+static LAUNCHED: Mutex<[Option<ComponentLaunch>; 2]> = Mutex::new([None, None]);
 
 pub(crate) fn comp_index(comp: Component) -> usize {
     match comp {
@@ -729,18 +738,25 @@ pub(crate) fn comp_index(comp: Component) -> usize {
     }
 }
 
-pub(crate) fn mark_launched(comp: Component) {
-    LAUNCHED.lock().unwrap_or_else(|e| e.into_inner())[comp_index(comp)] = Some(Instant::now());
+fn mark_launched(comp: Component, child: std::process::Child) {
+    LAUNCHED.lock().unwrap_or_else(|e| e.into_inner())[comp_index(comp)] =
+        Some(ComponentLaunch { child, started_at: Instant::now() });
 }
 
-pub(crate) fn clear_launched(comp: Component) {
-    LAUNCHED.lock().unwrap_or_else(|e| e.into_inner())[comp_index(comp)] = None;
+fn stop_launched(comp: Component) -> bool {
+    let launch = LAUNCHED.lock().unwrap_or_else(|e| e.into_inner())[comp_index(comp)].take();
+    let Some(mut launch) = launch else { return false; };
+    if matches!(launch.child.try_wait(), Ok(Some(_))) || launch.child.kill().is_err() {
+        return false;
+    }
+    let _ = launch.child.wait();
+    true
 }
 
-pub(crate) fn recently_launched(comp: Component) -> bool {
+fn recently_launched(comp: Component) -> bool {
     LAUNCHED.lock().unwrap_or_else(|e| e.into_inner())[comp_index(comp)]
-        .map(|t| t.elapsed() < Duration::from_secs(8))
-        .unwrap_or(false)
+        .as_ref()
+        .is_some_and(|launch| launch.started_at.elapsed() < Duration::from_secs(8))
 }
 
 /// Запущен сейчас или только что запускался (процесс мог ещё не появиться).
@@ -759,25 +775,19 @@ pub(crate) fn component_running(comp: Component, tgws_name: &str) -> bool {
 }
 
 pub(crate) fn stop_component(comp: Component, tgws_name: &str) -> bool {
-    clear_launched(comp);
-    match comp {
+    let stopped_child = stop_launched(comp);
+    let stopped_by_name = match comp {
         Component::Zapret => {
-            let mut killed = false;
-            for name in ZAPRET_PROCESSES {
-                if kill_process_by_name(name) {
-                    killed = true;
-                }
-            }
+            let killed = kill_processes(&ZAPRET_PROCESSES, None);
             stop_windivert_service("windivert");
             stop_windivert_service("windivert14");
             killed
         }
         Component::Tgws => {
-            let a = kill_process_by_name(tgws_name);
-            let b = kill_process_by_name("TgWsProxy_windows.exe");
-            a || b
+            kill_processes(&[tgws_name, "TgWsProxy_windows.exe"], None)
         }
-    }
+    };
+    stopped_child || stopped_by_name
 }
 
 pub(crate) struct StartOutcome {
@@ -890,15 +900,11 @@ pub(crate) fn start_selected(cfg: &SavedConfig) -> StartOutcome {
 pub(crate) fn stop_all(cfg: &SavedConfig) -> String {
     let name = file_name_of(&cfg.tgws_file_path);
     stop_component(Component::Tgws, &name);
-    let killed = stop_component(Component::Zapret, "");
+    stop_component(Component::Zapret, "");
     if cfg.custom_enabled && cfg.custom_stop && !cfg.custom_path.trim().is_empty() {
-        kill_process_by_name(&file_name_of(&cfg.custom_path));
+        stop_custom_program(cfg);
     }
-    if killed {
-        "Остановка выполнена (zapret и tgwsproxy остановлены).".to_string()
-    } else {
-        "Остановка выполнена.".to_string()
-    }
+    "Остановка выполнена.".to_string()
 }
 
 // ───────────────────────── Общее состояние приложения ─────────────────────────
@@ -1047,6 +1053,25 @@ pub(crate) static CANCEL: AtomicBool = AtomicBool::new(false);
 pub(crate) static SELECTING: AtomicBool = AtomicBool::new(false);
 
 pub(crate) static START_STOP_LOCK: Mutex<()> = Mutex::new(());
+static STOP_GENERATIONS: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+
+pub(crate) fn pause_for_maintenance(comp: Component, name: &str) -> Option<u32> {
+    let _operation = START_STOP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if !component_running(comp, name) {
+        return None;
+    }
+    stop_component(comp, name);
+    Some(STOP_GENERATIONS[comp_index(comp)].load(Ordering::Relaxed))
+}
+
+pub(crate) fn resume_after_maintenance(comp: Component, generation: Option<u32>, dir: &str, path: &str) {
+    let _operation = START_STOP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if generation == Some(STOP_GENERATIONS[comp_index(comp)].load(Ordering::Relaxed))
+        && Path::new(path).is_file()
+    {
+        let _ = launch_component(comp, dir, path);
+    }
+}
 
 pub(crate) fn do_start() {
     start_with_options(false);
@@ -1097,6 +1122,9 @@ pub(crate) fn start_with_options(automatic: bool) {
     } else { start_selected(&cfg) };
     WANT_ZAPRET.store(out.zapret_ok, Ordering::Relaxed);
     WANT_TGWS.store(out.tgws_ok, Ordering::Relaxed);
+    if out.zapret_ok {
+        roblox::start_dns_fallback();
+    }
     // Если окна нет (запуск из трея) — сообщаем результат уведомлением
     if GUI_HWND.load(Ordering::Relaxed) == 0 {
         notify("Запуск", &out.message);
@@ -1107,15 +1135,49 @@ pub(crate) fn start_with_options(automatic: bool) {
 }
 
 pub(crate) fn do_stop() {
-    CANCEL.store(true, Ordering::Relaxed);
     let _operation = START_STOP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     CUSTOM_LAUNCH_GENERATION.fetch_add(1, Ordering::SeqCst);
-    PAUSED_BY_VPN.store(false, Ordering::Relaxed);
-    WANT_ZAPRET.store(false, Ordering::Relaxed);
-    WANT_TGWS.store(false, Ordering::Relaxed);
+    disable_component_restart(Component::Zapret);
+    disable_component_restart(Component::Tgws);
     let cfg = gui().cfg.clone();
     let msg = stop_all(&cfg);
     report(msg);
+    post_refresh();
+}
+
+// Call while holding START_STOP_LOCK so a restart cannot slip past a manual stop.
+fn disable_component_restart(comp: Component) {
+    STOP_GENERATIONS[comp_index(comp)].fetch_add(1, Ordering::Relaxed);
+    match comp {
+        Component::Zapret => {
+            CANCEL.store(true, Ordering::Relaxed);
+            PAUSED_BY_VPN.store(false, Ordering::Relaxed);
+            WANT_ZAPRET.store(false, Ordering::Relaxed);
+            roblox::stop_dns_fallback();
+        }
+        Component::Tgws => WANT_TGWS.store(false, Ordering::Relaxed),
+    }
+}
+
+pub(crate) fn do_stop_component(comp: Component) {
+    let _operation = START_STOP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let was_pending = comp == Component::Zapret
+        && (SELECTING.load(Ordering::Relaxed) || PAUSED_BY_VPN.load(Ordering::Relaxed));
+    disable_component_restart(comp);
+    let name = file_name_of(&gui().cfg.tgws_file_path);
+    let stopped = stop_component(comp, &name);
+    let message = if stopped || was_pending { "Остановка запрошена" } else { "Процесс не найден или недоступен" };
+    report(format!("{message}: {}", comp.label()));
+    post_refresh();
+}
+
+pub(crate) fn do_stop_custom() {
+    let _operation = START_STOP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    CUSTOM_LAUNCH_GENERATION.fetch_add(1, Ordering::SeqCst);
+    let cfg = gui().cfg.clone();
+    let stopped = !cfg.custom_path.trim().is_empty() && stop_custom_program(&cfg);
+    report(if stopped { "Своя программа: остановка запрошена." }
+        else { "Своя программа: отложенный запуск отменён. Запущенный процесс не найден или недоступен." });
     post_refresh();
 }
 
@@ -1131,16 +1193,15 @@ pub(crate) fn watchdog_loop() {
             continue;
         }
 
-        let (cfg, busy) = {
-            let g = gui();
-            (g.cfg.clone(), g.busy)
-        };
-        // Во время обновления / подбора компоненты останавливаются намеренно
-        if busy || !cfg.auto_restart {
-            continue;
-        }
-
         for (idx, comp) in [Component::Zapret, Component::Tgws].into_iter().enumerate() {
+            let operation = START_STOP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let cfg = {
+                let g = gui();
+                if g.busy || !g.cfg.auto_restart {
+                    break;
+                }
+                g.cfg.clone()
+            };
             let (want, path, name) = match comp {
                 Component::Zapret => (
                     WANT_ZAPRET.load(Ordering::Relaxed),
@@ -1185,7 +1246,9 @@ pub(crate) fn watchdog_loop() {
                 continue;
             }
 
-            match launch_component(comp, &cfg.default_dir, &path) {
+            let result = launch_component(comp, &cfg.default_dir, &path);
+            drop(operation);
+            match result {
                 Ok(()) => {
                     let msg = format!("{} остановился — запущен заново.", comp.label());
                     report(msg.clone());
@@ -1286,10 +1349,6 @@ pub(crate) fn vpn_monitor_loop() {
     loop {
         thread::sleep(Duration::from_secs(5));
 
-        let (pause, resume) = {
-            let g = gui();
-            (g.cfg.vpn_pause, g.cfg.vpn_resume)
-        };
         let detected = detect_vpn();
         let active = detected.is_some();
         VPN_ACTIVE.store(active, Ordering::Relaxed);
@@ -1297,6 +1356,11 @@ pub(crate) fn vpn_monitor_loop() {
             continue;
         }
         was_active = active;
+        let _operation = START_STOP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (pause, resume) = {
+            let g = gui();
+            (g.cfg.vpn_pause, g.cfg.vpn_resume)
+        };
 
         if active {
             if !pause || SELECTING.load(Ordering::Relaxed) {

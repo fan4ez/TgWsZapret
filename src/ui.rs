@@ -2,7 +2,7 @@
 
 use super::*;
 
-// ───────────────────────── Тема (светлая / тёмная) ─────────────────────────
+// ───────────────────────── Тема ─────────────────────────
 
 pub(crate) fn rgb(r: u32, g: u32, b: u32) -> u32 {
     r | (g << 8) | (b << 16)
@@ -29,6 +29,7 @@ pub(crate) fn system_uses_dark() -> bool {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Theme {
+    mode: ThemeMode,
     pub(crate) dark: bool,
     pub(crate) bg: u32,
     pub(crate) text: u32,
@@ -44,17 +45,40 @@ pub(crate) struct Theme {
     pub(crate) edit_brush: isize,
 }
 
-pub(crate) unsafe fn make_theme(dark: bool) -> Theme {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ThemeMode {
+    Light,
+    Dark,
+    Oled,
+}
+
+fn configured_theme(cfg: &SavedConfig) -> Option<ThemeMode> {
+    cfg.dark_mode.map(|dark| match (dark, cfg.oled) {
+        (false, _) => ThemeMode::Light,
+        (true, false) => ThemeMode::Dark,
+        (true, true) => ThemeMode::Oled,
+    })
+}
+
+fn current_theme() -> ThemeMode {
+    let mode = configured_theme(&gui().cfg);
+    mode.unwrap_or_else(|| if system_uses_dark() { ThemeMode::Dark } else { ThemeMode::Light })
+}
+
+unsafe fn make_theme(mode: ThemeMode) -> Theme {
+    let dark = mode != ThemeMode::Light;
     if dark {
-        let bg = rgb(25, 28, 34);
-        let edit_bg = rgb(37, 42, 50);
+        let oled = mode == ThemeMode::Oled;
+        let bg = if oled { rgb(0, 0, 0) } else { rgb(25, 28, 34) };
+        let edit_bg = if oled { rgb(12, 12, 12) } else { rgb(37, 42, 50) };
         Theme {
+            mode,
             dark,
             bg,
             text: rgb(240, 240, 240),
-            btn_bg: rgb(42, 47, 56),
-            btn_border: rgb(67, 75, 88),
-            btn_pressed: rgb(59, 67, 80),
+            btn_bg: if oled { rgb(18, 18, 18) } else { rgb(42, 47, 56) },
+            btn_border: if oled { rgb(60, 60, 60) } else { rgb(67, 75, 88) },
+            btn_pressed: if oled { rgb(35, 35, 35) } else { rgb(59, 67, 80) },
             disabled: rgb(120, 120, 120),
             link: rgb(90, 175, 255),
             accent: rgb(0, 120, 215),
@@ -67,6 +91,7 @@ pub(crate) unsafe fn make_theme(dark: bool) -> Theme {
         let bg = rgb(244, 246, 249);
         let edit_bg = rgb(255, 255, 255);
         Theme {
+            mode,
             dark,
             bg,
             text: rgb(0, 0, 0),
@@ -156,6 +181,10 @@ pub(crate) const ID_BTN_HOTKEY_SAVE: i32 = 163;
 pub(crate) const ID_BTN_HOTKEY_RESET: i32 = 164;
 pub(crate) const ID_CHK_CUSTOM_SELECTED: i32 = 165;
 pub(crate) const ID_BTN_CUSTOM_CLEAR: i32 = 166;
+pub(crate) const ID_BTN_STOP_ZAPRET: i32 = 167;
+pub(crate) const ID_BTN_STOP_TGWS: i32 = 168;
+pub(crate) const ID_BTN_STOP_CUSTOM: i32 = 169;
+const ID_CHK_ROBLOX_DNS: i32 = 173;
 pub(crate) const ID_BTN_LOG_REFRESH: i32 = 155;
 pub(crate) const ID_BTN_LOG_FOLDER: i32 = 156;
 pub(crate) const ID_BTN_LOG_CLOSE: i32 = 157;
@@ -163,7 +192,7 @@ pub(crate) const ID_BTN_LOG_COPY: i32 = 158;
 pub(crate) const ID_BTN_ROLLBACK_ZAPRET: i32 = 159;
 pub(crate) const ID_BTN_ROLLBACK_TGWS: i32 = 160;
 pub(crate) const SETTINGS_W: i32 = 440;
-pub(crate) const SETTINGS_H: i32 = 548;
+pub(crate) const SETTINGS_H: i32 = 576;
 
 pub(crate) static DPI: AtomicI32 = AtomicI32::new(96);
 
@@ -210,6 +239,7 @@ pub(crate) struct Ui {
     pub(crate) custom_path: isize,
     pub(crate) custom_button: isize,
     pub(crate) custom_clear: isize,
+    pub(crate) custom_stop: isize,
     pub(crate) font_heading: isize,
     pub(crate) font_timer: isize,
     pub(crate) font: isize,
@@ -232,6 +262,7 @@ pub(crate) struct SettingsUi {
     pub(crate) chk_autostart_window: isize,
     pub(crate) chk_hide_console: isize,
     pub(crate) chk_theme_auto: isize,
+    chk_roblox_dns: isize,
     pub(crate) chk_components: isize,
     pub(crate) chk_hotkeys: isize,
     pub(crate) chk_custom: isize,
@@ -351,13 +382,14 @@ pub(crate) unsafe fn create_controls(hwnd: HWND) {
     let edit_tgws = edit(hwnd, font, (12, 283, 480, 24), ID_EDIT_TGWS);
     button(hwnd, font, "Выбрать файл...", (500, 283, 88, 24), ID_BTN_TGWS);
 
-    // Третий слот: независимый выбор, путь и две кнопки.
+    // Третий слот: независимый выбор, путь и управление своей программой.
     let custom_check = checkbox(hwnd, font, "Своя программа", (12, 315, 142, 28), ID_CHK_CUSTOM_SELECTED);
-    let custom_path = mk(hwnd, font, "EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL | 0x0800, WS_EX_CLIENTEDGE, (158, 315, 254, 28), ID_EDIT_CUSTOM);
-    let custom_button = button(hwnd, font, "Выбрать...", (420, 315, 88, 28), ID_BTN_CUSTOM);
-    let custom_clear = button(hwnd, font, "Очистить", (516, 315, 72, 28), ID_BTN_CUSTOM_CLEAR);
+    let custom_path = mk(hwnd, font, "EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL | 0x0800, WS_EX_CLIENTEDGE, (158, 315, 168, 28), ID_EDIT_CUSTOM);
+    let custom_button = button(hwnd, font, "Выбрать...", (334, 315, 80, 28), ID_BTN_CUSTOM);
+    let custom_clear = button(hwnd, font, "Очистить", (422, 315, 70, 28), ID_BTN_CUSTOM_CLEAR);
+    let custom_stop = button(hwnd, font, "Остановить", (500, 315, 88, 28), ID_BTN_STOP_CUSTOM);
     if THEME.get().map(|t| t.dark).unwrap_or(false) { SetWindowTheme(custom_path as HWND, wide("DarkMode_CFD").as_ptr(), null()); }
-    for h in [custom_check, custom_path, custom_button, custom_clear] { ShowWindow(h as HWND, 0); }
+    for h in [custom_check, custom_path, custom_button, custom_clear, custom_stop] { ShowWindow(h as HWND, 0); }
 
     button(hwnd, font, "Запустить выбранное", (12, 354, 188, 30), ID_BTN_START);
     button(hwnd, font, "Остановить всё", (208, 354, 164, 30), ID_BTN_STOP);
@@ -368,8 +400,10 @@ pub(crate) unsafe fn create_controls(hwnd: HWND) {
     let name_tgws = label(hwnd, font, "tgwsproxy", (314, 400, 262, 17));
     let stat_zapret = label(hwnd, font, "● ...", (22, 418, 254, 18));
     let stat_tgws = label(hwnd, font, "● ...", (314, 418, 262, 18));
-    let timer_zapret = label(hwnd, font_timer, "--:--:--", (22, 438, 254, 29));
-    let timer_tgws = label(hwnd, font_timer, "--:--:--", (314, 438, 262, 29));
+    let timer_zapret = label(hwnd, font_timer, "--:--:--", (22, 438, 124, 29));
+    let timer_tgws = label(hwnd, font_timer, "--:--:--", (314, 438, 124, 29));
+    button(hwnd, font, "Остановить zapret", (150, 438, 128, 28), ID_BTN_STOP_ZAPRET);
+    button(hwnd, font, "Остановить tgwsproxy", (442, 438, 136, 28), ID_BTN_STOP_TGWS);
 
     let status = label(hwnd, font, "", (12, 480, 576, 32));
     let versions = label(hwnd, font, "", (12, 514, 396, 18));
@@ -380,7 +414,7 @@ pub(crate) unsafe fn create_controls(hwnd: HWND) {
         edit_dir, edit_bat, edit_tgws, chk_zapret, chk_tgws, btn_select,
         btn_upd_zapret, btn_upd_tgws, status, versions, link, stat_zapret, stat_tgws,
         name_zapret, name_tgws, timer_zapret, timer_tgws, btn_rollback_zapret,
-        btn_rollback_tgws, features, custom_check, custom_path, custom_button, custom_clear, font_heading: font_heading as isize,
+        btn_rollback_tgws, features, custom_check, custom_path, custom_button, custom_clear, custom_stop, font_heading: font_heading as isize,
         font_timer: font_timer as isize, font: font as isize, font_link: font_link as isize,
     }));
 }
@@ -458,6 +492,7 @@ pub(crate) fn check_state(id: i32) -> bool {
         ID_CHK_AUTOSTART_WINDOW => g.cfg.autostart_show_window,
         ID_CHK_HIDE_CONSOLE => g.cfg.hide_console,
         ID_CHK_THEME_AUTO => g.cfg.dark_mode.is_none(),
+        ID_CHK_ROBLOX_DNS => g.cfg.roblox_dns,
         ID_CHK_COMPONENT_AUTO => g.cfg.autostart_components,
         ID_CHK_HOTKEYS => g.cfg.hotkeys,
         ID_CHK_CUSTOM => g.cfg.custom_enabled,
@@ -479,12 +514,13 @@ pub(crate) unsafe fn refresh_ui() {
     set_text_if_changed(ui.edit_bat, &cfg.zapret_bat_path);
     set_text_if_changed(ui.edit_tgws, &cfg.tgws_file_path);
     set_text_if_changed(ui.custom_path, &cfg.custom_path);
-    for h in [ui.custom_check, ui.custom_path, ui.custom_button, ui.custom_clear] {
+    for h in [ui.custom_check, ui.custom_path, ui.custom_button, ui.custom_clear, ui.custom_stop] {
         if (IsWindowVisible(h as HWND) != 0) != cfg.custom_enabled { ShowWindow(h as HWND, if cfg.custom_enabled { 5 } else { 0 }); }
     }
     let has_path = !cfg.custom_path.trim().is_empty();
     EnableWindow(ui.custom_check as HWND, has_path as i32);
     EnableWindow(ui.custom_clear as HWND, has_path as i32);
+    EnableWindow(ui.custom_stop as HWND, has_path as i32);
     invalidate(ui.custom_check);
     if let Some(sui) = SETTINGS_UI.get() {
         invalidate(sui.chk_autostart);
@@ -518,14 +554,16 @@ pub(crate) unsafe fn sync_from_controls() {
     let Some(ui) = UI.get() else {
         return;
     };
-    let d = get_text(ui.edit_dir);
-    let b = get_text(ui.edit_bat);
-    let t = get_text(ui.edit_tgws);
+    let [dir, bat, tgws] = [ui.edit_dir, ui.edit_bat, ui.edit_tgws]
+        .map(|control| get_text(control).trim().trim_matches('"').to_owned());
     {
         let mut g = gui();
-        g.cfg.default_dir = d.trim().trim_matches('"').to_string();
-        g.cfg.zapret_bat_path = b.trim().trim_matches('"').to_string();
-        g.cfg.tgws_file_path = t.trim().trim_matches('"').to_string();
+        if g.cfg.default_dir == dir && g.cfg.zapret_bat_path == bat && g.cfg.tgws_file_path == tgws {
+            return;
+        }
+        g.cfg.default_dir = dir;
+        g.cfg.zapret_bat_path = bat;
+        g.cfg.tgws_file_path = tgws;
     }
     persist_gui();
 }
@@ -600,7 +638,7 @@ pub(crate) unsafe fn toggle_flag(id: i32, ctrl: isize) {
     post_refresh();
 }
 
-pub(crate) unsafe fn on_command(wparam: WPARAM) {
+pub(crate) unsafe fn on_command(wparam: WPARAM, lparam: LPARAM) {
     let id = (wparam & 0xFFFF) as i32;
     let code = ((wparam >> 16) & 0xFFFF) as u32;
     let Some(ui) = UI.get() else {
@@ -673,7 +711,7 @@ pub(crate) unsafe fn on_command(wparam: WPARAM) {
         }
         ID_BTN_ROLLBACK_ZAPRET if code == BN_CLICKED => confirm_rollback(Component::Zapret),
         ID_BTN_ROLLBACK_TGWS if code == BN_CLICKED => confirm_rollback(Component::Tgws),
-        ID_BTN_THEME if code == BN_CLICKED => toggle_theme_button(),
+        ID_BTN_THEME if code == BN_CLICKED => show_theme_menu(lparam as HWND),
         ID_BTN_GEAR if code == BN_CLICKED => {
             let parent = GUI_HWND.load(Ordering::Relaxed);
             if parent != 0 {
@@ -728,6 +766,14 @@ pub(crate) unsafe fn on_command(wparam: WPARAM) {
             refresh_ui();
             thread::spawn(do_stop);
         }
+        ID_BTN_STOP_ZAPRET | ID_BTN_STOP_TGWS if code == BN_CLICKED => {
+            sync_from_controls();
+            let comp = if id == ID_BTN_STOP_ZAPRET { Component::Zapret } else { Component::Tgws };
+            thread::spawn(move || do_stop_component(comp));
+        }
+        ID_BTN_STOP_CUSTOM if code == BN_CLICKED => {
+            thread::spawn(do_stop_custom);
+        }
         _ => {}
     }
 }
@@ -770,6 +816,7 @@ pub(crate) unsafe fn draw_item(lparam: LPARAM) {
             | ID_CHK_AUTOSTART_WINDOW
             | ID_CHK_HIDE_CONSOLE
             | ID_CHK_THEME_AUTO | ID_CHK_COMPONENT_AUTO | ID_CHK_HOTKEYS | ID_CHK_CUSTOM | ID_CHK_CUSTOM_SELECTED
+            | ID_CHK_ROBLOX_DNS
     );
 
     if is_check {
@@ -842,8 +889,9 @@ pub(crate) unsafe fn draw_item(lparam: LPARAM) {
             let glyph = match id {
                 ID_BTN_GEAR => "\u{2699}",
                 ID_BTN_LANGUAGE => "\u{1F310}",
-                _ if t.dark => "\u{2600}",
-                _ => "\u{263E}",
+                _ if t.mode == ThemeMode::Oled => "\u{25D0}",
+                _ if t.dark => "\u{263E}",
+                _ => "\u{2600}",
             };
             let gear_font = make_font_face("Segoe UI Symbol", 12, false);
             let prev_font = SelectObject(hdc, gear_font);
@@ -874,7 +922,6 @@ pub(crate) unsafe extern "system" fn gui_proc(hwnd: HWND, msg: u32, wparam: WPAR
             GUI_HWND.store(hwnd as isize, Ordering::Relaxed);
             create_controls(hwnd);
             refresh_ui();
-            update_run_state();
             SetTimer(hwnd, TIMER_STATE, 1000, None);
             0
         }
@@ -883,6 +930,12 @@ pub(crate) unsafe extern "system" fn gui_proc(hwnd: HWND, msg: u32, wparam: WPAR
                 update_run_state();
             }
             0
+        }
+        0x001A => { // WM_SETTINGCHANGE
+            if configured_theme(&gui().cfg).is_none() {
+                apply_theme(current_theme());
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_ERASEBKGND => {
             if let Some(t) = THEME.get() {
@@ -948,7 +1001,7 @@ pub(crate) unsafe extern "system" fn gui_proc(hwnd: HWND, msg: u32, wparam: WPAR
             }
         }
         WM_COMMAND => {
-            on_command(wparam);
+            on_command(wparam, lparam);
             0
         }
         WM_CLOSE => {
@@ -1066,7 +1119,7 @@ pub(crate) unsafe fn create_settings_controls(hwnd: HWND) {
     let chk_theme_auto = checkbox(
         hwnd,
         font,
-        "Тема как в Windows (иначе выбирается кнопкой ☀/☾)",
+        "Тема как в Windows",
         (16, 212, 408, 20),
         ID_CHK_THEME_AUTO,
     );
@@ -1087,10 +1140,11 @@ pub(crate) unsafe fn create_settings_controls(hwnd: HWND) {
     });
     button(hwnd, font, "Сохранить клавиши", (16, 432, 202, 28), ID_BTN_HOTKEY_SAVE);
     button(hwnd, font, "По умолчанию", (226, 432, 198, 28), ID_BTN_HOTKEY_RESET);
-    label(hwnd, font, &format!("{}: {APP_VERSION}", translate("Версия программы")), (16, 468, 408, 18));
-    button(hwnd, font, "Проверить обновление", (16, 498, 170, 28), ID_BTN_CHECK_APP);
-    button(hwnd, font, "Журнал", (194, 498, 104, 28), ID_BTN_LOGS);
-    button(hwnd, font, "Закрыть", (306, 498, 118, 28), ID_BTN_SETTINGS_CLOSE);
+    let chk_roblox_dns = checkbox(hwnd, font, "Картинки Roblox через OpenDNS (файл hosts)", (16, 468, 408, 20), ID_CHK_ROBLOX_DNS);
+    label(hwnd, font, &format!("{}: {APP_VERSION}", translate("Версия программы")), (16, 496, 408, 18));
+    button(hwnd, font, "Проверить обновление", (16, 526, 170, 28), ID_BTN_CHECK_APP);
+    button(hwnd, font, "Журнал", (194, 526, 104, 28), ID_BTN_LOGS);
+    button(hwnd, font, "Закрыть", (306, 526, 118, 28), ID_BTN_SETTINGS_CLOSE);
 
     SETTINGS_UI.set(Some(SettingsUi {
         chk_autostart,
@@ -1101,6 +1155,7 @@ pub(crate) unsafe fn create_settings_controls(hwnd: HWND) {
         chk_autostart_window,
         chk_hide_console,
         chk_theme_auto,
+        chk_roblox_dns,
         chk_components,
         chk_hotkeys, chk_custom, hotkey_edits,
         font: font as isize,
@@ -1129,7 +1184,18 @@ pub(crate) unsafe fn on_settings_command(hwnd: HWND, wparam: WPARAM) {
         ID_CHK_APPUPD if code == BN_CLICKED => toggle_flag(id, ui.chk_appupd),
         ID_CHK_AUTOSTART_WINDOW if code == BN_CLICKED => toggle_flag(id, ui.chk_autostart_window),
         ID_CHK_HIDE_CONSOLE if code == BN_CLICKED => toggle_flag(id, ui.chk_hide_console),
-        ID_CHK_THEME_AUTO if code == BN_CLICKED => toggle_theme_auto(ui.chk_theme_auto),
+        ID_CHK_THEME_AUTO if code == BN_CLICKED => toggle_theme_auto(),
+        ID_CHK_ROBLOX_DNS if code == BN_CLICKED => {
+            let enabled = !check_state(ID_CHK_ROBLOX_DNS);
+            gui().cfg.roblox_dns = enabled;
+            persist_gui();
+            invalidate(ui.chk_roblox_dns);
+            if !enabled {
+                roblox::stop_dns_fallback();
+            } else if WANT_ZAPRET.load(Ordering::Relaxed) {
+                roblox::start_dns_fallback();
+            }
+        }
         ID_CHK_COMPONENT_AUTO if code == BN_CLICKED => toggle_flag(id, ui.chk_components),
         ID_CHK_HOTKEYS if code == BN_CLICKED => {
             let enabled = !check_state(ID_CHK_HOTKEYS);
@@ -1297,9 +1363,7 @@ pub(crate) unsafe fn open_settings_window(parent: HWND) {
         return;
     }
 
-    let flag: i32 = if t.dark { 1 } else { 0 };
-    DwmSetWindowAttribute(hwnd, 20, &flag as *const i32 as *const c_void, 4);
-    DwmSetWindowAttribute(hwnd, 19, &flag as *const i32 as *const c_void, 4);
+    set_titlebar_theme(hwnd, t.mode);
 
     EnableWindow(parent, 0);
     ShowWindow(hwnd, 5); // SW_SHOW
@@ -1307,25 +1371,36 @@ pub(crate) unsafe fn open_settings_window(parent: HWND) {
     SetForegroundWindow(hwnd);
 }
 
-/// Мгновенно переключает тему открытых окон: новые кисти, тёмный/светлый заголовок, обводка полей, перерисовка.
-pub(crate) unsafe fn apply_theme(dark: bool) {
+unsafe fn set_titlebar_theme(hwnd: HWND, mode: ThemeMode) {
+    let dark = i32::from(mode != ThemeMode::Light);
+    if DwmSetWindowAttribute(hwnd, 20, (&dark as *const i32).cast(), 4) != 0 {
+        DwmSetWindowAttribute(hwnd, 19, (&dark as *const i32).cast(), 4);
+    }
+    let caption = if mode == ThemeMode::Oled { 0 } else { u32::MAX };
+    DwmSetWindowAttribute(hwnd, 35, (&caption as *const u32).cast(), 4); // DWMWA_CAPTION_COLOR
+}
+
+unsafe fn apply_theme(mode: ThemeMode) {
     let Some(old) = THEME.get() else {
         return;
     };
-    THEME.set(Some(make_theme(dark)));
+    if old.mode == mode {
+        return;
+    }
+    let theme = make_theme(mode);
+    THEME.set(Some(theme));
     DeleteObject(old.bg_brush as *mut c_void);
     DeleteObject(old.edit_brush as *mut c_void);
 
     let main = GUI_HWND.load(Ordering::Relaxed);
     let settings = SETTINGS_HWND.load(Ordering::Relaxed);
-    let flag: i32 = if dark { 1 } else { 0 };
     for h in [main, settings, LOGS_HWND.get()] {
         if h != 0 {
-            DwmSetWindowAttribute(h as HWND, 20, &flag as *const i32 as *const c_void, 4);
-            DwmSetWindowAttribute(h as HWND, 19, &flag as *const i32 as *const c_void, 4);
+            set_titlebar_theme(h as HWND, mode);
         }
     }
 
+    let dark = theme.dark;
     if let Some(ui) = UI.get() {
         for e in [ui.edit_dir, ui.edit_bat, ui.edit_tgws, ui.custom_path, LOG_EDIT.get()] {
             if e == 0 { continue; }
@@ -1352,38 +1427,56 @@ pub(crate) unsafe fn apply_theme(dark: bool) {
     }
 }
 
-/// Кнопка ☀/☾: переключает тёмную и светлую тему и запоминает выбор.
-pub(crate) unsafe fn toggle_theme_button() {
-    let dark_now = THEME.get().map(|t| t.dark).unwrap_or(false);
-    gui().cfg.dark_mode = Some(!dark_now);
+unsafe fn select_theme(mode: Option<ThemeMode>) {
+    {
+        let mut g = gui();
+        g.cfg.dark_mode = mode.map(|mode| mode != ThemeMode::Light);
+        g.cfg.oled = mode == Some(ThemeMode::Oled);
+    }
     persist_gui();
-    apply_theme(!dark_now);
+    apply_theme(current_theme());
     if let Some(sui) = SETTINGS_UI.get() {
         invalidate(sui.chk_theme_auto);
     }
-    // Значок на кнопке тоже зависит от темы
-    if let Some(m) = Some(GUI_HWND.load(Ordering::Relaxed)).filter(|h| *h != 0) {
-        RedrawWindow(m as HWND, null(), null_mut(), 0x1 | 0x80);
+}
+
+unsafe fn show_theme_menu(button: HWND) {
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return;
     }
+    set_menu_theme(current_theme() != ThemeMode::Light);
+    let choices = [
+        (None, "Как в Windows"),
+        (Some(ThemeMode::Light), "Светлая"),
+        (Some(ThemeMode::Dark), "Тёмная"),
+        (Some(ThemeMode::Oled), "OLED"),
+    ];
+    let selected = configured_theme(&gui().cfg);
+    for (index, (mode, label)) in choices.iter().enumerate() {
+        let flags = if *mode == selected { 0x0008 } else { 0 }; // MF_CHECKED
+        AppendMenuW(menu, flags, index + 1, wide(&translate(label)).as_ptr());
+    }
+    let mut rc: RECT = std::mem::zeroed();
+    if GetWindowRect(button, &mut rc) != 0 {
+        let owner = GUI_HWND.load(Ordering::Relaxed) as HWND;
+        // TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTALIGN
+        let command = TrackPopupMenu(menu, 0x0100 | 0x0080 | 0x0008, rc.right, rc.bottom, 0, owner, null());
+        if command > 0 {
+            select_theme(choices[command as usize - 1].0);
+        }
+    }
+    DestroyMenu(menu);
 }
 
 /// Галочка «Тема как в Windows»: включена — тема следует системной, выключена — остаётся выбранная сейчас.
-pub(crate) unsafe fn toggle_theme_auto(ctrl: isize) {
-    let dark_now = THEME.get().map(|t| t.dark).unwrap_or(false);
-    let auto_now = gui().cfg.dark_mode.is_none();
+pub(crate) unsafe fn toggle_theme_auto() {
+    let auto_now = configured_theme(&gui().cfg).is_none();
     if auto_now {
-        gui().cfg.dark_mode = Some(dark_now);
+        select_theme(Some(current_theme()));
     } else {
-        gui().cfg.dark_mode = None;
+        select_theme(None);
     }
-    persist_gui();
-    if !auto_now {
-        let system_dark = system_uses_dark();
-        if system_dark != dark_now {
-            apply_theme(system_dark);
-        }
-    }
-    invalidate(ctrl);
 }
 
 /// Иконка приложения из ресурсов exe нужного размера (большая — для Alt+Tab/панели задач, малая — для заголовка окна).
@@ -1413,8 +1506,8 @@ pub(crate) unsafe fn open_gui_window() {
         return;
     }
 
-    let dark = gui().cfg.dark_mode.unwrap_or_else(system_uses_dark);
-    THEME.set(Some(make_theme(dark)));
+    let mode = current_theme();
+    THEME.set(Some(make_theme(mode)));
 
     let hinst = GetModuleHandleW(null());
     let class = wide(GUI_CLASS);
@@ -1473,10 +1566,7 @@ pub(crate) unsafe fn open_gui_window() {
         return;
     }
 
-    // Тёмный заголовок окна (20 — Win10 20H1+/Win11, 19 — более ранние сборки Win10)
-    let flag: i32 = if dark { 1 } else { 0 };
-    DwmSetWindowAttribute(hwnd, 20, &flag as *const i32 as *const c_void, 4);
-    DwmSetWindowAttribute(hwnd, 19, &flag as *const i32 as *const c_void, 4);
+    set_titlebar_theme(hwnd, mode);
 
     ShowWindow(hwnd, 5); // SW_SHOW
     UpdateWindow(hwnd);
@@ -1543,8 +1633,7 @@ pub(crate) unsafe fn confirm_rollback(comp: Component) {
 }
 
 pub(crate) unsafe fn show_tray_menu(hwnd: HWND) {
-    let dark = gui().cfg.dark_mode.unwrap_or_else(system_uses_dark);
-    set_menu_theme(dark);
+    set_menu_theme(current_theme() != ThemeMode::Light);
 
     let menu = CreatePopupMenu();
     if menu.is_null() {
@@ -1663,6 +1752,7 @@ pub(crate) unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wparam: WPAR
             0
         }
         WM_APP_QUIT => {
+            roblox::stop_dns_fallback();
             let g = GUI_HWND.load(Ordering::Relaxed);
             if g != 0 {
                 sync_from_controls();
@@ -1786,6 +1876,12 @@ pub(crate) fn translate(text: &str) -> String {
         "Выбрать файл..." => "Select file...".to_string(),
         "Запустить выбранное" => "Start selected".to_string(),
         "Остановить всё" => "Stop all".to_string(),
+        "Остановить" => "Stop".into(),
+        "Остановить zapret" => "Stop zapret".into(),
+        "Остановить tgwsproxy" => "Stop tgwsproxy".into(),
+        "Своя программа: остановка запрошена." => "Custom app: stop requested.".into(),
+        "Своя программа: отложенный запуск отменён. Запущенный процесс не найден или недоступен." =>
+            "Custom app: pending launch cancelled. No accessible running process found.".into(),
         "Подобрать стратегию" => "Select strategy".to_string(),
         "Закрытие окна не останавливает zapret и tgwsproxy." => "Closing this window does not stop the components.".to_string(),
         "Канал: t.me/tgwszapret" => "Channel: t.me/tgwszapret".to_string(),
@@ -1800,7 +1896,10 @@ pub(crate) fn translate(text: &str) -> String {
         "Скрывать окно консоли zapret" => "Hide zapret console".to_string(),
         "Уведомления" => "Notifications".to_string(),
         "Проверять обновления программы" => "Check for launcher updates".to_string(),
-        "Тема как в Windows (иначе выбирается кнопкой ☀/☾)" => "Use Windows theme (or select with ☀/☾)".to_string(),
+        "Тема как в Windows" | "Как в Windows" => "Use Windows theme".into(),
+        "Светлая" => "Light".into(),
+        "Тёмная" => "Dark".into(),
+        "Картинки Roblox через OpenDNS (файл hosts)" => "Roblox images via OpenDNS (hosts file)".into(),
         "Запускать выбранные компоненты с Windows" => "Start selected components with Windows".to_string(),
         "Глобальные горячие клавиши" => "Global hotkeys".to_string(),
         "Версия программы" => "Launcher version".to_string(),
@@ -1876,6 +1975,8 @@ pub(crate) fn translate(text: &str) -> String {
             let mut value = text.to_string();
             for (ru, en) in [
                 ("Запущено: ", "Started: "), ("Общая папка: ", "Shared folder: "),
+                ("Остановка запрошена: ", "Stop requested: "),
+                ("Процесс не найден или недоступен: ", "Process not found or inaccessible: "),
                 ("Выбран файл: ", "Selected file: "), ("Ошибка запуска ", "Start error: "),
                 ("Не найден файл ", "File not found: "), ("Не найден батник ", "Batch script not found: "),
                 (". Уже запущен: ", ". Already running: "), (" уже запущены.", " already running."),
@@ -1914,12 +2015,23 @@ thread_local! {
 pub(crate) static TRAY_STATE: AtomicI32 = AtomicI32::new(-1);
 
 pub(crate) unsafe fn update_tray_state() {
-    let cfg = gui().cfg.clone();
+    let (english, tgws_name) = {
+        let g = gui();
+        (g.cfg.english, file_name_of(&g.cfg.tgws_file_path))
+    };
     let state = if SELECTING.load(Ordering::Relaxed) { 3 }
     else if PAUSED_BY_VPN.load(Ordering::Relaxed) { 2 }
-    else if component_running(Component::Zapret, "") || component_running(Component::Tgws, &file_name_of(&cfg.tgws_file_path)) { 1 }
-    else { 0 };
-    let key = state + if cfg.english { 4 } else { 0 };
+    else {
+        let running = if UI.get().is_some() {
+            let (zapret, tgws, _) = RUN_STATE.get();
+            zapret || tgws
+        } else {
+            let [winws, winws64, winws2] = ZAPRET_PROCESSES;
+            any_process_running(&[winws, winws64, winws2, &tgws_name])
+        };
+        i32::from(running)
+    };
+    let key = state + if english { 4 } else { 0 };
     if TRAY_STATE.load(Ordering::Relaxed) == key { return; }
     TRAY.with(|t| {
         if let Some(tray) = t.borrow_mut().as_mut() {
@@ -2140,8 +2252,9 @@ pub(crate) unsafe fn open_logs_window() {
         ((GetSystemMetrics(0)-w)/2).max(0), ((GetSystemMetrics(1)-h)/2).max(0), w, h,
         owner, null_mut(), hinst, null());
     if !hwnd.is_null() {
-        let flag = THEME.get().map(|t| t.dark).unwrap_or(false) as i32;
-        DwmSetWindowAttribute(hwnd, 20, &flag as *const i32 as *const c_void, 4);
+        if let Some(theme) = THEME.get() {
+            set_titlebar_theme(hwnd, theme.mode);
+        }
         ShowWindow(hwnd, 5); UpdateWindow(hwnd); SetForegroundWindow(hwnd);
     }
 }

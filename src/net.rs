@@ -342,9 +342,8 @@ pub(crate) fn update_component(
     };
 
     progress(format!("Устанавливаю {label}..."));
-    let was_running = component_running(comp, &stop_name);
-    if was_running {
-        stop_component(comp, &stop_name);
+    let restart = pause_for_maintenance(comp, &stop_name);
+    if restart.is_some() {
         thread::sleep(Duration::from_millis(1500));
     }
 
@@ -375,9 +374,7 @@ pub(crate) fn update_component(
         Ok(p) => p.clone(),
         Err(_) => cur_path.clone(),
     };
-    if was_running && Path::new(&final_path).is_file() {
-        let _ = launch_component(comp, &cfg.default_dir, &final_path);
-    }
+    resume_after_maintenance(comp, restart, &cfg.default_dir, &final_path);
 
     let new_path = install_res?;
 
@@ -510,9 +507,8 @@ pub(crate) fn rollback_component(comp: Component, cfg: &SavedConfig) -> Result<U
     }
 
     let stop_name = file_name_of(&cur_path);
-    let was_running = component_running(comp, &stop_name);
-    if was_running {
-        stop_component(comp, &stop_name);
+    let restart = pause_for_maintenance(comp, &stop_name);
+    if restart.is_some() {
         thread::sleep(Duration::from_millis(1500));
     }
 
@@ -568,9 +564,7 @@ pub(crate) fn rollback_component(comp: Component, cfg: &SavedConfig) -> Result<U
         Ok(p) => p.clone(),
         Err(_) => cur_path.clone(),
     };
-    if was_running && Path::new(&launch_path).is_file() {
-        let _ = launch_component(comp, &cfg.default_dir, &launch_path);
-    }
+    resume_after_maintenance(comp, restart, &cfg.default_dir, &launch_path);
 
     let new_path = restore?;
     Ok(UpdateResult {
@@ -1048,6 +1042,7 @@ pub(crate) fn restore_zapret(was_running: bool, prev_bat: &str, default_dir: &st
 
 pub(crate) fn run_autoselect() {
     {
+        let _operation = START_STOP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut g = gui();
         if g.busy {
             g.status = "Подожди: сейчас выполняется другая операция.".to_string();
@@ -1056,9 +1051,9 @@ pub(crate) fn run_autoselect() {
             return;
         }
         g.busy = true;
+        CANCEL.store(false, Ordering::Relaxed);
+        SELECTING.store(true, Ordering::Relaxed);
     }
-    CANCEL.store(false, Ordering::Relaxed);
-    SELECTING.store(true, Ordering::Relaxed);
     post_refresh();
 
     autoselect_inner();
@@ -1139,6 +1134,11 @@ pub(crate) fn autoselect_inner() {
     let baseline = probe_score(&baseline_res);
     log(&format!("Подбор: без zapret — {}", probe_summary(&baseline_res)));
     if baseline == perfect {
+        let _operation = START_STOP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if CANCEL.load(Ordering::Relaxed) {
+            report("Подбор отменён.");
+            return;
+        }
         report("Без zapret все проверочные сайты и так открываются — подбирать нечего.");
         restore_zapret(was_running, &prev, &cfg.default_dir);
         return;
@@ -1153,10 +1153,14 @@ pub(crate) fn autoselect_inner() {
 
         stop_component(Component::Zapret, "");
         wait_zapret(false, 2500);
-        if CANCEL.load(Ordering::Relaxed) {
-            break;
-        }
-        if let Err(e) = launch_component(Component::Zapret, &cfg.default_dir, &bat_str) {
+        let result = {
+            let _operation = START_STOP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            if CANCEL.load(Ordering::Relaxed) {
+                break;
+            }
+            launch_component(Component::Zapret, &cfg.default_dir, &bat_str)
+        };
+        if let Err(e) = result {
             log(&format!("Подбор: {name} — не запустился: {e}"));
             continue;
         }
@@ -1200,6 +1204,7 @@ pub(crate) fn autoselect_inner() {
     }
 
     stop_component(Component::Zapret, "");
+    let _operation = START_STOP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if CANCEL.load(Ordering::Relaxed) {
         report("Подбор отменён.");
         return;
@@ -1216,6 +1221,9 @@ pub(crate) fn autoselect_inner() {
             persist_gui();
             let started = launch_component(Component::Zapret, &cfg.default_dir, &path).is_ok();
             WANT_ZAPRET.store(started, Ordering::Relaxed);
+            if started {
+                roblox::start_dns_fallback();
+            }
             let mut msg = format!(
                 "Выбрана стратегия: {} ({}){}",
                 file_name_of(&path),
