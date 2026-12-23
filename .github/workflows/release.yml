@@ -7,6 +7,12 @@ on:
   push:
     tags:
       - '[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag (for example 6.0.0)'
+        type: string
+        required: true
 
 permissions:
   contents: write
@@ -16,13 +22,17 @@ permissions:
 jobs:
   release:
     runs-on: windows-latest
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
 
-      - name: Проверка: тег совпадает с версией в Cargo.toml
+      - name: 'Проверка: тег совпадает с версией в Cargo.toml'
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = $env:RELEASE_TAG
           $line = Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"(.+)"' | Select-Object -First 1
           $ver = $line.Matches[0].Groups[1].Value
           if ($tag -ne $ver) {
@@ -53,6 +63,7 @@ jobs:
       - name: Публикация релиза
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ env.RELEASE_TAG }}
           files: |
             tgwszapret.exe
             tgwszapret.exe.sha256
