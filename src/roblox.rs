@@ -1,7 +1,7 @@
 //! DNS fallback only for the Roblox thumbnail CDN, active while requested.
 
 use super::*;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::sync::Condvar;
 use windows_sys::Win32::NetworkManagement::Dns::*;
@@ -15,6 +15,67 @@ const OPEN_DNS: [Ipv4Addr; 2] = [
     Ipv4Addr::new(208, 67, 220, 220),
 ];
 const REFRESH_INTERVAL: Duration = Duration::from_secs(300);
+
+pub(crate) fn diagnose_images() -> [String; 3] {
+    let dns = match (CDN, 443).to_socket_addrs() {
+        Ok(mut addresses) => addresses
+            .next()
+            .map(|address| address.ip().to_string())
+            .unwrap_or_else(|| translate("нет адреса")),
+        Err(_) => translate("нет адреса"),
+    };
+    let client = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(4))
+        .timeout(Duration::from_secs(6))
+        .redirects(0)
+        .try_proxy_from_env(false)
+        .build();
+    let https = match client.head(&format!("https://{CDN}/")).call() {
+        Ok(response) => format!("HTTP {}", response.status()),
+        Err(ureq::Error::Status(code, _)) => format!("HTTP {code}"),
+        Err(_) => translate("соединение не установлено"),
+    };
+    [
+        format!("DNS {CDN}: {dns}"),
+        format!("HTTPS {CDN}: {https}"),
+        format!(
+            "{}: {}",
+            translate("Загрузка картинки Roblox"),
+            check_sample_image(&client)
+        ),
+    ]
+}
+
+fn check_sample_image(client: &ureq::Agent) -> String {
+    let api = "https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=1&size=48x48&format=Png&isCircular=false";
+    let url = client
+        .get(api)
+        .call()
+        .ok()
+        .and_then(|response| {
+            serde_json::from_reader::<_, serde_json::Value>(response.into_reader().take(65_536))
+                .ok()
+        })
+        .and_then(|json| json["data"][0]["imageUrl"].as_str().map(str::to_owned));
+    let Some(url) = url.filter(|url| url.starts_with("https://tr.rbxcdn.com/")) else {
+        return translate("API миниатюр не вернул ссылку на CDN");
+    };
+    match client.get(&url).call() {
+        Ok(response) => {
+            let image = response
+                .header("Content-Type")
+                .is_some_and(|kind| kind.starts_with("image/"));
+            let mut first_byte = [0];
+            if image && response.into_reader().read_exact(&mut first_byte).is_ok() {
+                translate("изображение получено")
+            } else {
+                translate("CDN не вернул изображение")
+            }
+        }
+        Err(ureq::Error::Status(code, _)) => format!("HTTP {code}"),
+        Err(_) => translate("соединение не установлено"),
+    }
+}
 
 struct DnsFallback {
     active: bool,

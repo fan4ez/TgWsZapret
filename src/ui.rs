@@ -37,7 +37,6 @@ pub(crate) struct Theme {
     pub(crate) btn_border: u32,
     pub(crate) btn_pressed: u32,
     pub(crate) disabled: u32,
-    pub(crate) link: u32,
     pub(crate) accent: u32,
     pub(crate) box_bg: u32,
     pub(crate) box_border: u32,
@@ -80,7 +79,6 @@ unsafe fn make_theme(mode: ThemeMode) -> Theme {
             btn_border: if oled { rgb(60, 60, 60) } else { rgb(67, 75, 88) },
             btn_pressed: if oled { rgb(35, 35, 35) } else { rgb(59, 67, 80) },
             disabled: rgb(120, 120, 120),
-            link: rgb(90, 175, 255),
             accent: rgb(0, 120, 215),
             box_bg: edit_bg,
             box_border: rgb(150, 150, 150),
@@ -99,7 +97,6 @@ unsafe fn make_theme(mode: ThemeMode) -> Theme {
             btn_border: rgb(190, 199, 212),
             btn_pressed: rgb(204, 228, 247),
             disabled: rgb(150, 150, 150),
-            link: rgb(0, 120, 215),
             accent: rgb(0, 120, 215),
             box_bg: edit_bg,
             box_border: rgb(80, 80, 80),
@@ -122,14 +119,11 @@ pub(crate) const WS_EX_CLIENTEDGE: u32 = 0x0000_0200;
 pub(crate) const MAIN_STYLE: u32 = 0x00C0_0000 | 0x0008_0000 | 0x0002_0000; // CAPTION | SYSMENU | MINIMIZEBOX
 pub(crate) const BS_OWNERDRAW: u32 = 0x0B;
 pub(crate) const ES_AUTOHSCROLL: u32 = 0x80;
-pub(crate) const SS_RIGHT: u32 = 0x02;
-pub(crate) const SS_NOTIFY: u32 = 0x100;
 
 pub(crate) const WM_CREATE: u32 = 0x0001;
 pub(crate) const WM_DESTROY: u32 = 0x0002;
 pub(crate) const WM_ERASEBKGND: u32 = 0x0014;
 pub(crate) const WM_CLOSE: u32 = 0x0010;
-pub(crate) const WM_SETCURSOR: u32 = 0x0020;
 pub(crate) const WM_SETFONT: u32 = 0x0030;
 pub(crate) const WM_GETFONT: u32 = 0x0031;
 pub(crate) const WM_DRAWITEM: u32 = 0x002B;
@@ -145,7 +139,7 @@ pub(crate) const ID_EDIT_DIR: i32 = 101;
 pub(crate) const ID_BTN_DIR: i32 = 102;
 pub(crate) const ID_BTN_UPD_ZAPRET: i32 = 103;
 pub(crate) const ID_BTN_UPD_TGWS: i32 = 104;
-pub(crate) const ID_LINK_TG: i32 = 105;
+const ID_BTN_TELEGRAM: i32 = 105;
 pub(crate) const ID_CHK_ZAPRET: i32 = 106;
 pub(crate) const ID_CHK_TGWS: i32 = 107;
 pub(crate) const ID_CHK_AUTOSTART: i32 = 108;
@@ -169,7 +163,9 @@ pub(crate) const ID_BTN_THEME: i32 = 125;
 pub(crate) const ID_CHK_THEME_AUTO: i32 = 126;
 
 pub(crate) const CLIENT_W: i32 = 600;
-pub(crate) const CLIENT_H: i32 = 542;
+const ROW_TOP: i32 = 125;
+const ROW_STEP: i32 = 88;
+const ROW_HEIGHT: i32 = 78;
 pub(crate) const ID_CHK_COMPONENT_AUTO: i32 = 150;
 pub(crate) const ID_CHK_HOTKEYS: i32 = 151;
 pub(crate) const ID_BTN_LANGUAGE: i32 = 152;
@@ -185,6 +181,11 @@ pub(crate) const ID_BTN_STOP_ZAPRET: i32 = 167;
 pub(crate) const ID_BTN_STOP_TGWS: i32 = 168;
 pub(crate) const ID_BTN_STOP_CUSTOM: i32 = 169;
 const ID_CHK_ROBLOX_DNS: i32 = 173;
+const ID_CHK_VPN_PAUSE: i32 = 174;
+const ID_BTN_START_ZAPRET: i32 = 175;
+const ID_BTN_START_TGWS: i32 = 176;
+const ID_BTN_START_CUSTOM: i32 = 177;
+const ID_BTN_DIAGNOSTICS: i32 = 178;
 pub(crate) const ID_BTN_LOG_REFRESH: i32 = 155;
 pub(crate) const ID_BTN_LOG_FOLDER: i32 = 156;
 pub(crate) const ID_BTN_LOG_CLOSE: i32 = 157;
@@ -192,7 +193,7 @@ pub(crate) const ID_BTN_LOG_COPY: i32 = 158;
 pub(crate) const ID_BTN_ROLLBACK_ZAPRET: i32 = 159;
 pub(crate) const ID_BTN_ROLLBACK_TGWS: i32 = 160;
 pub(crate) const SETTINGS_W: i32 = 440;
-pub(crate) const SETTINGS_H: i32 = 576;
+pub(crate) const SETTINGS_H: i32 = 604;
 
 pub(crate) static DPI: AtomicI32 = AtomicI32::new(96);
 
@@ -225,28 +226,31 @@ pub(crate) struct Ui {
     pub(crate) btn_upd_tgws: isize,
     pub(crate) status: isize,
     pub(crate) versions: isize,
-    pub(crate) link: isize,
     pub(crate) stat_zapret: isize,
     pub(crate) stat_tgws: isize,
-    pub(crate) name_zapret: isize,
-    pub(crate) name_tgws: isize,
+    stat_custom: isize,
     pub(crate) timer_zapret: isize,
     pub(crate) timer_tgws: isize,
+    timer_custom: isize,
     pub(crate) btn_rollback_zapret: isize,
     pub(crate) btn_rollback_tgws: isize,
-    pub(crate) features: isize,
     pub(crate) custom_check: isize,
     pub(crate) custom_path: isize,
     pub(crate) custom_button: isize,
     pub(crate) custom_clear: isize,
     pub(crate) custom_stop: isize,
+    custom_start: isize,
+    start_all: isize,
+    stop_all: isize,
+    diagnostics: isize,
     pub(crate) font_heading: isize,
     pub(crate) font_timer: isize,
     pub(crate) font: isize,
-    pub(crate) font_link: isize,
 }
 
 thread_local! {
+    static LAYOUT_CUSTOM: Cell<Option<bool>> = const { Cell::new(None) };
+    static CUSTOM_RUNNING: Cell<bool> = const { Cell::new(false) };
     pub(crate) static UI: Cell<Option<Ui>> = Cell::new(None);
     /// Состояние (zapret работает, tgwsproxy работает, идёт подбор стратегии) для окраски индикаторов
     pub(crate) static RUN_STATE: Cell<(bool, bool, bool)> = Cell::new((false, false, false));
@@ -263,6 +267,7 @@ pub(crate) struct SettingsUi {
     pub(crate) chk_hide_console: isize,
     pub(crate) chk_theme_auto: isize,
     chk_roblox_dns: isize,
+    chk_vpn_pause: isize,
     pub(crate) chk_components: isize,
     pub(crate) chk_hotkeys: isize,
     pub(crate) chk_custom: isize,
@@ -352,73 +357,105 @@ pub(crate) unsafe fn make_font(underline: bool) -> HFONT {
 
 pub(crate) unsafe fn create_controls(hwnd: HWND) {
     let font = make_font(false);
-    let font_link = make_font(true);
     let font_heading = make_font_face("Segoe UI Semibold", 16, false);
-    let font_timer = make_font_face("Consolas", 16, false);
+    let font_timer = make_font_face("Consolas", 11, false);
 
     label(hwnd, font_heading, "TgWsZapret", (12, 8, 320, 28));
-    label(hwnd, font, &format!("v{APP_VERSION}  |  {APP_BUILD_LABEL}"), (12, 39, 350, 18));
+    label(hwnd, font, &format!("v{APP_VERSION}"), (12, 39, 350, 18));
+    button(hwnd, font, "Канал Telegram", (428, 12, 34, 30), ID_BTN_TELEGRAM);
     button(hwnd, font, "Настройки", (470, 12, 34, 30), ID_BTN_GEAR);
     button(hwnd, font, "Язык", (512, 12, 34, 30), ID_BTN_LANGUAGE);
     button(hwnd, font, "Тема", (554, 12, 34, 30), ID_BTN_THEME);
 
-    let features = label(hwnd, font, "", (12, 65, 576, 18));
+    label(hwnd, font, "Общая папка", (12, 65, 576, 18));
+    let edit_dir = edit(hwnd, font, (12, 85, 480, 26), ID_EDIT_DIR);
+    button(hwnd, font, "Папка...", (500, 85, 88, 26), ID_BTN_DIR);
 
-    label(hwnd, font, "Общая папка (куда качать и складывать):", (12, 93, 576, 18));
-    let edit_dir = edit(hwnd, font, (12, 113, 480, 24), ID_EDIT_DIR);
-    button(hwnd, font, "Папка...", (500, 113, 88, 24), ID_BTN_DIR);
+    let rows = [
+        ("zapret", [ID_CHK_ZAPRET, ID_EDIT_BAT, ID_BTN_BAT, ID_BTN_START_ZAPRET, ID_BTN_STOP_ZAPRET]),
+        ("tgwsproxy", [ID_CHK_TGWS, ID_EDIT_TGWS, ID_BTN_TGWS, ID_BTN_START_TGWS, ID_BTN_STOP_TGWS]),
+        ("Своя программа", [ID_CHK_CUSTOM_SELECTED, ID_EDIT_CUSTOM, ID_BTN_CUSTOM, ID_BTN_START_CUSTOM, ID_BTN_STOP_CUSTOM]),
+    ];
+    let mut y = ROW_TOP;
+    let row_controls = rows.map(|(name, [check, path, browse, start, stop])| {
+        let check = checkbox(hwnd, font, name, (22, y + 9, 146, 24), check);
+        let status = label(hwnd, font, "● ...", (174, y + 12, 166, 20));
+        let timer = label(hwnd, font_timer, "--:--:--", (344, y + 10, 78, 24));
+        let start = button(hwnd, font, "Запустить", (426, y + 8, 72, 26), start);
+        let stop = button(hwnd, font, "Остановить", (506, y + 8, 72, 26), stop);
+        let path = edit(hwnd, font, (22, y + 42, 250, 26), path);
+        let browse = button(hwnd, font, "Выбрать...", (280, y + 42, 84, 26), browse);
+        y += ROW_STEP;
+        (check, status, timer, start, stop, path, browse)
+    });
+    let (chk_zapret, stat_zapret, timer_zapret, _, _, edit_bat, _) = row_controls[0];
+    let (chk_tgws, stat_tgws, timer_tgws, _, _, edit_tgws, _) = row_controls[1];
+    let (custom_check, stat_custom, timer_custom, custom_start, custom_stop, custom_path, custom_button) = row_controls[2];
+    SendMessageW(custom_path as HWND, 0x00CF, 1, 0); // EM_SETREADONLY
 
-    let chk_zapret = checkbox(hwnd, font, "Zapret (.bat)", (12, 148, 276, 20), ID_CHK_ZAPRET);
-    let chk_tgws = checkbox(hwnd, font, "tgwsproxy", (304, 148, 284, 20), ID_CHK_TGWS);
-    let btn_upd_zapret = button(hwnd, font, "Скачать / обновить zapret", (12, 173, 196, 28), ID_BTN_UPD_ZAPRET);
-    let btn_rollback_zapret = button(hwnd, font, "Откат", (216, 173, 72, 28), ID_BTN_ROLLBACK_ZAPRET);
-    let btn_upd_tgws = button(hwnd, font, "Скачать / обновить tgwsproxy", (304, 173, 204, 28), ID_BTN_UPD_TGWS);
-    let btn_rollback_tgws = button(hwnd, font, "Откат", (516, 173, 72, 28), ID_BTN_ROLLBACK_TGWS);
+    let update = |index, update_id, rollback_id| {
+        let y = ROW_TOP + index * ROW_STEP + 42;
+        (
+            button(hwnd, font, "Установить / обновить", (372, y, 126, 26), update_id),
+            button(hwnd, font, "Откат", (506, y, 72, 26), rollback_id),
+        )
+    };
+    let (btn_upd_zapret, btn_rollback_zapret) = update(0, ID_BTN_UPD_ZAPRET, ID_BTN_ROLLBACK_ZAPRET);
+    let (btn_upd_tgws, btn_rollback_tgws) = update(1, ID_BTN_UPD_TGWS, ID_BTN_ROLLBACK_TGWS);
+    let custom_clear = button(hwnd, font, "Очистить", (506, ROW_TOP + 2 * ROW_STEP + 42, 72, 26), ID_BTN_CUSTOM_CLEAR);
 
-    label(hwnd, font, "Путь к .bat файлу zapret:", (12, 211, 576, 18));
-    let edit_bat = edit(hwnd, font, (12, 231, 480, 24), ID_EDIT_BAT);
-    button(hwnd, font, "Выбрать .bat...", (500, 231, 88, 24), ID_BTN_BAT);
-    label(hwnd, font, "Путь к файлу tgwsproxy:", (12, 263, 576, 18));
-    let edit_tgws = edit(hwnd, font, (12, 283, 480, 24), ID_EDIT_TGWS);
-    button(hwnd, font, "Выбрать файл...", (500, 283, 88, 24), ID_BTN_TGWS);
-
-    // Третий слот: независимый выбор, путь и управление своей программой.
-    let custom_check = checkbox(hwnd, font, "Своя программа", (12, 315, 142, 28), ID_CHK_CUSTOM_SELECTED);
-    let custom_path = mk(hwnd, font, "EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL | 0x0800, WS_EX_CLIENTEDGE, (158, 315, 168, 28), ID_EDIT_CUSTOM);
-    let custom_button = button(hwnd, font, "Выбрать...", (334, 315, 80, 28), ID_BTN_CUSTOM);
-    let custom_clear = button(hwnd, font, "Очистить", (422, 315, 70, 28), ID_BTN_CUSTOM_CLEAR);
-    let custom_stop = button(hwnd, font, "Остановить", (500, 315, 88, 28), ID_BTN_STOP_CUSTOM);
-    if THEME.get().map(|t| t.dark).unwrap_or(false) { SetWindowTheme(custom_path as HWND, wide("DarkMode_CFD").as_ptr(), null()); }
-    for h in [custom_check, custom_path, custom_button, custom_clear, custom_stop] { ShowWindow(h as HWND, 0); }
-
-    button(hwnd, font, "Запустить выбранное", (12, 354, 188, 30), ID_BTN_START);
-    button(hwnd, font, "Остановить всё", (208, 354, 164, 30), ID_BTN_STOP);
-    let btn_select = button(hwnd, font, "Подобрать стратегию", (380, 354, 208, 30), ID_BTN_SELECT);
-
-    // Две отдельные панели: имя, живое состояние и время создания процесса.
-    let name_zapret = label(hwnd, font, "zapret", (22, 400, 254, 17));
-    let name_tgws = label(hwnd, font, "tgwsproxy", (314, 400, 262, 17));
-    let stat_zapret = label(hwnd, font, "● ...", (22, 418, 254, 18));
-    let stat_tgws = label(hwnd, font, "● ...", (314, 418, 262, 18));
-    let timer_zapret = label(hwnd, font_timer, "--:--:--", (22, 438, 124, 29));
-    let timer_tgws = label(hwnd, font_timer, "--:--:--", (314, 438, 124, 29));
-    button(hwnd, font, "Остановить zapret", (150, 438, 128, 28), ID_BTN_STOP_ZAPRET);
-    button(hwnd, font, "Остановить tgwsproxy", (442, 438, 136, 28), ID_BTN_STOP_TGWS);
-
-    let status = label(hwnd, font, "", (12, 480, 576, 32));
-    let versions = label(hwnd, font, "", (12, 514, 396, 18));
-    let link = mk(hwnd, font_link, "STATIC", "Канал: t.me/tgwszapret", SS_RIGHT | SS_NOTIFY,
-        0, (416, 514, 172, 18), ID_LINK_TG);
+    let y = footer_top(gui().cfg.custom_enabled);
+    let start_all = button(hwnd, font, "Запустить выбранное", (12, y, 154, 30), ID_BTN_START);
+    let stop_all = button(hwnd, font, "Остановить всё", (174, y, 126, 30), ID_BTN_STOP);
+    let btn_select = button(hwnd, font, "Подбор стратегии", (308, y, 134, 30), ID_BTN_SELECT);
+    let diagnostics = button(hwnd, font, "Диагностика", (450, y, 138, 30), ID_BTN_DIAGNOSTICS);
+    let status = label(hwnd, font, "", (12, y + 40, 576, 31));
+    let versions = label(hwnd, font, "", (12, y + 74, 576, 18));
 
     UI.set(Some(Ui {
         edit_dir, edit_bat, edit_tgws, chk_zapret, chk_tgws, btn_select,
-        btn_upd_zapret, btn_upd_tgws, status, versions, link, stat_zapret, stat_tgws,
-        name_zapret, name_tgws, timer_zapret, timer_tgws, btn_rollback_zapret,
-        btn_rollback_tgws, features, custom_check, custom_path, custom_button, custom_clear, custom_stop, font_heading: font_heading as isize,
-        font_timer: font_timer as isize, font: font as isize, font_link: font_link as isize,
+        btn_upd_zapret, btn_upd_tgws, status, versions, stat_zapret, stat_tgws, stat_custom,
+        timer_zapret, timer_tgws, timer_custom, btn_rollback_zapret, btn_rollback_tgws,
+        custom_check, custom_path, custom_button, custom_clear, custom_stop, custom_start,
+        start_all, stop_all, diagnostics, font_heading: font_heading as isize,
+        font_timer: font_timer as isize, font: font as isize,
     }));
 }
 
+fn footer_top(custom: bool) -> i32 {
+    ROW_TOP + (2 + i32::from(custom)) * ROW_STEP + 2
+}
+
+unsafe fn main_window_rect(custom: bool) -> RECT {
+    let mut rect = RECT { left: 0, top: 0, right: sc(CLIENT_W), bottom: sc(footer_top(custom) + 99) };
+    AdjustWindowRectEx(&mut rect, MAIN_STYLE, 0, 0);
+    rect
+}
+
+unsafe fn update_main_layout(ui: Ui, custom: bool) {
+    if LAYOUT_CUSTOM.replace(Some(custom)) == Some(custom) {
+        return;
+    }
+    for h in [ui.custom_check, ui.custom_path, ui.custom_button, ui.custom_clear,
+        ui.custom_start, ui.custom_stop, ui.stat_custom, ui.timer_custom]
+    {
+        ShowWindow(h as HWND, if custom { 8 } else { 0 }); // SW_SHOWNA / SW_HIDE
+    }
+    let hwnd = GUI_HWND.load(Ordering::Relaxed) as HWND;
+    let mut client: RECT = std::mem::zeroed();
+    let y = footer_top(custom);
+    GetClientRect(hwnd, &mut client);
+    if client.bottom == sc(y + 99) {
+        return;
+    }
+    for (h, x, offset) in [(ui.start_all, 12, 0), (ui.stop_all, 174, 0), (ui.btn_select, 308, 0),
+        (ui.diagnostics, 450, 0), (ui.status, 12, 40), (ui.versions, 12, 74)]
+    {
+        SetWindowPos(h as HWND, null_mut(), sc(x), sc(y + offset), 0, 0, 0x0015);
+    }
+    let rect = main_window_rect(custom);
+    SetWindowPos(hwnd, null_mut(), 0, 0, rect.right - rect.left, rect.bottom - rect.top, 0x0016);
+}
 /// Обновляет индикаторы «работает / остановлен». Во время подбора стратегии zapret намеренно перезапускается,
 /// поэтому вместо «работает» показывается красное «идёт подбор стратегии».
 pub(crate) unsafe fn update_run_state() {
@@ -427,10 +464,19 @@ pub(crate) unsafe fn update_run_state() {
     };
     let prev = RUN_STATE.get();
     let selecting = SELECTING.load(Ordering::Relaxed);
-    let tgws_name = file_name_of(&gui().cfg.tgws_file_path);
-    let ages = component_ages(&tgws_name);
+    let (tgws_name, custom_path, vpn_pause) = {
+        let g = gui();
+        (file_name_of(&g.cfg.tgws_file_path),
+            if g.cfg.custom_enabled { g.cfg.custom_path.clone() } else { String::new() },
+            g.cfg.vpn_pause)
+    };
+    let ages = component_ages(&tgws_name, &custom_path);
     let (zapret, tgws) = (ages[0].0, ages[1].0);
     RUN_STATE.set((zapret, tgws, selecting));
+    if CUSTOM_RUNNING.replace(ages[2].0) != ages[2].0 {
+        invalidate(ui.stat_custom);
+        invalidate(ui.timer_custom);
+    }
     if prev.2 != selecting {
         // Цвет строки статуса и индикатора зависит от режима — перерисовать, даже если текст тот же
         invalidate(ui.status);
@@ -441,8 +487,8 @@ pub(crate) unsafe fn update_run_state() {
         format!("●  {}", translate(if running { "работает" } else { "остановлен" }))
     };
     let zapret_text = if selecting {
-        format!("●  {}", translate("идёт подбор стратегии..."))
-    } else if !zapret && PAUSED_BY_VPN.load(Ordering::Relaxed) {
+        format!("●  {}", translate("Подбор стратегии"))
+    } else if !zapret && vpn_pause && VPN_ACTIVE.load(Ordering::Relaxed) {
         format!("●  {}", translate("приостановлен (VPN)"))
     } else { status_text(zapret) };
     let timer_text = |state: (bool, Option<u64>)| {
@@ -451,8 +497,10 @@ pub(crate) unsafe fn update_run_state() {
     };
     set_text_if_changed(ui.stat_zapret, &zapret_text);
     set_text_if_changed(ui.stat_tgws, &status_text(tgws));
+    set_text_if_changed(ui.stat_custom, &status_text(ages[2].0));
     set_text_if_changed(ui.timer_zapret, &if selecting { "--:--:--".into() } else { timer_text(ages[0]) });
     set_text_if_changed(ui.timer_tgws, &timer_text(ages[1]));
+    set_text_if_changed(ui.timer_custom, &timer_text(ages[2]));
     if prev != RUN_STATE.get() {
         for h in [ui.stat_zapret, ui.stat_tgws, ui.timer_zapret, ui.timer_tgws] { invalidate(h); }
     }
@@ -493,6 +541,7 @@ pub(crate) fn check_state(id: i32) -> bool {
         ID_CHK_HIDE_CONSOLE => g.cfg.hide_console,
         ID_CHK_THEME_AUTO => g.cfg.dark_mode.is_none(),
         ID_CHK_ROBLOX_DNS => g.cfg.roblox_dns,
+        ID_CHK_VPN_PAUSE => g.cfg.vpn_pause,
         ID_CHK_COMPONENT_AUTO => g.cfg.autostart_components,
         ID_CHK_HOTKEYS => g.cfg.hotkeys,
         ID_CHK_CUSTOM => g.cfg.custom_enabled,
@@ -514,13 +563,12 @@ pub(crate) unsafe fn refresh_ui() {
     set_text_if_changed(ui.edit_bat, &cfg.zapret_bat_path);
     set_text_if_changed(ui.edit_tgws, &cfg.tgws_file_path);
     set_text_if_changed(ui.custom_path, &cfg.custom_path);
-    for h in [ui.custom_check, ui.custom_path, ui.custom_button, ui.custom_clear, ui.custom_stop] {
-        if (IsWindowVisible(h as HWND) != 0) != cfg.custom_enabled { ShowWindow(h as HWND, if cfg.custom_enabled { 5 } else { 0 }); }
-    }
+    update_main_layout(ui, cfg.custom_enabled);
     let has_path = !cfg.custom_path.trim().is_empty();
     EnableWindow(ui.custom_check as HWND, has_path as i32);
     EnableWindow(ui.custom_clear as HWND, has_path as i32);
     EnableWindow(ui.custom_stop as HWND, has_path as i32);
+    EnableWindow(ui.custom_start as HWND, has_path as i32);
     invalidate(ui.custom_check);
     if let Some(sui) = SETTINGS_UI.get() {
         invalidate(sui.chk_autostart);
@@ -541,11 +589,7 @@ pub(crate) unsafe fn refresh_ui() {
     EnableWindow(ui.btn_select as HWND, enable);
     EnableWindow(ui.btn_rollback_zapret as HWND, rollback_available(&cfg, Component::Zapret, busy) as i32);
     EnableWindow(ui.btn_rollback_tgws as HWND, rollback_available(&cfg, Component::Tgws, busy) as i32);
-    let startup = if cfg.autostart && cfg.autostart_components { "вкл." } else { "выкл." };
-    let hotkeys = if cfg.hotkeys { "вкл." } else { "выкл." };
-    set_text_if_changed(ui.features, &format!("{}: {}   |   {}: {}   |   {}",
-        translate("Автозапуск компонентов"), translate(startup), translate("Горячие клавиши"),
-        translate(hotkeys), translate("Время работы (ч:м:с)")));
+    EnableWindow(ui.diagnostics as HWND, (!DIAGNOSTICS_RUNNING.load(Ordering::Relaxed)) as i32);
 
     update_run_state();
 }
@@ -671,7 +715,7 @@ pub(crate) unsafe fn on_command(wparam: WPARAM, lparam: LPARAM) {
             sync_from_controls();
             request_update(Component::Tgws);
         }
-        ID_LINK_TG if code == BN_CLICKED => {
+        ID_BTN_TELEGRAM if code == BN_CLICKED => {
             ShellExecuteW(
                 null_mut(),
                 wide("open").as_ptr(),
@@ -760,6 +804,18 @@ pub(crate) unsafe fn on_command(wparam: WPARAM, lparam: LPARAM) {
             refresh_ui();
             thread::spawn(do_start);
         }
+        ID_BTN_START_ZAPRET | ID_BTN_START_TGWS if code == BN_CLICKED => {
+            sync_from_controls();
+            let comp = if id == ID_BTN_START_ZAPRET { Component::Zapret } else { Component::Tgws };
+            thread::spawn(move || start_components(false, Some(comp)));
+        }
+        ID_BTN_START_CUSTOM if code == BN_CLICKED => {
+            thread::spawn(do_start_custom);
+        }
+        ID_BTN_DIAGNOSTICS if code == BN_CLICKED => {
+            sync_from_controls();
+            thread::spawn(run_diagnostics);
+        }
         ID_BTN_STOP if code == BN_CLICKED => {
             sync_from_controls();
             set_status("Останавливаю...");
@@ -816,11 +872,12 @@ pub(crate) unsafe fn draw_item(lparam: LPARAM) {
             | ID_CHK_AUTOSTART_WINDOW
             | ID_CHK_HIDE_CONSOLE
             | ID_CHK_THEME_AUTO | ID_CHK_COMPONENT_AUTO | ID_CHK_HOTKEYS | ID_CHK_CUSTOM | ID_CHK_CUSTOM_SELECTED
-            | ID_CHK_ROBLOX_DNS
+            | ID_CHK_ROBLOX_DNS | ID_CHK_VPN_PAUSE
     );
 
     if is_check {
-        fill_rect(hdc, &rc, t.bg);
+        let panel = matches!(id, ID_CHK_ZAPRET | ID_CHK_TGWS | ID_CHK_CUSTOM_SELECTED);
+        fill_rect(hdc, &rc, if panel { t.box_bg } else { t.bg });
 
         let size = sc(14);
         let left = rc.left + sc(1);
@@ -868,7 +925,7 @@ pub(crate) unsafe fn draw_item(lparam: LPARAM) {
             DrawFocusRect(hdc, &f);
         }
     } else {
-        let primary = id == ID_BTN_START;
+        let primary = matches!(id, ID_BTN_START | ID_BTN_START_ZAPRET | ID_BTN_START_TGWS | ID_BTN_START_CUSTOM);
         let bg = if primary {
             if pressed { rgb(0, 95, 170) } else { t.accent }
         } else if pressed {
@@ -883,7 +940,9 @@ pub(crate) unsafe fn draw_item(lparam: LPARAM) {
         }
 
         let mut text_rc = rc;
-        if matches!(id, ID_BTN_THEME | ID_BTN_GEAR | ID_BTN_LANGUAGE) {
+        if id == ID_BTN_TELEGRAM {
+            draw_telegram(hdc, &rc);
+        } else if matches!(id, ID_BTN_THEME | ID_BTN_GEAR | ID_BTN_LANGUAGE) {
             // Солнце (U+2600) или луна (U+263E) шрифтом Segoe UI Symbol цветом текста темы.
             // В тёмной теме показываем солнце (нажатие включит светлую), в светлой — луну.
             let glyph = match id {
@@ -916,6 +975,24 @@ pub(crate) unsafe fn draw_item(lparam: LPARAM) {
     SelectObject(hdc, old_font);
 }
 
+unsafe fn draw_telegram(hdc: HDC, rect: &RECT) {
+    let cx = (rect.left + rect.right) / 2;
+    let cy = (rect.top + rect.bottom) / 2;
+    let blue = CreateSolidBrush(rgb(34, 158, 217));
+    let white = CreateSolidBrush(rgb(255, 255, 255));
+    let old_brush = SelectObject(hdc, blue);
+    let old_pen = SelectObject(hdc, GetStockObject(8)); // NULL_PEN
+    Ellipse(hdc, cx - sc(10), cy - sc(10), cx + sc(10), cy + sc(10));
+    SelectObject(hdc, white);
+    let plane = [(-7, 0), (7, -6), (4, 6), (0, 3), (-2, 5), (-2, 1)]
+        .map(|(x, y)| POINT { x: cx + sc(x), y: cy + sc(y) });
+    Polygon(hdc, plane.as_ptr(), plane.len() as i32);
+    SelectObject(hdc, old_pen);
+    SelectObject(hdc, old_brush);
+    DeleteObject(blue);
+    DeleteObject(white);
+}
+
 pub(crate) unsafe extern "system" fn gui_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_CREATE => {
@@ -942,8 +1019,10 @@ pub(crate) unsafe extern "system" fn gui_proc(hwnd: HWND, msg: u32, wparam: WPAR
                 let mut rc: RECT = std::mem::zeroed();
                 GetClientRect(hwnd, &mut rc);
                 FillRect(wparam as HDC, &rc, t.bg_brush as HBRUSH);
-                for (left, right) in [(12, 288), (304, 588)] {
-                    let panel = RECT { left: sc(left), top: sc(392), right: sc(right), bottom: sc(474) };
+                let count = if LAYOUT_CUSTOM.get().unwrap_or(false) { 3 } else { 2 };
+                for index in 0..count {
+                    let y = ROW_TOP + index * ROW_STEP;
+                    let panel = RECT { left: sc(12), top: sc(y), right: sc(588), bottom: sc(y + ROW_HEIGHT) };
                     fill_rect(wparam as HDC, &panel, t.box_bg);
                     frame_rect(wparam as HDC, &panel, t.btn_border);
                 }
@@ -959,19 +1038,21 @@ pub(crate) unsafe extern "system" fn gui_proc(hwnd: HWND, msg: u32, wparam: WPAR
                 let red = if t.dark { rgb(248, 113, 113) } else { rgb(200, 30, 30) };
                 let selecting = RUN_STATE.get().2;
                 let color = match UI.get() {
-                    Some(u) if u.link == h => t.link,
                     Some(u) if selecting && (u.stat_zapret == h || u.timer_zapret == h || u.status == h) => red,
                     Some(u) if u.stat_zapret == h || u.timer_zapret == h => {
-                        if RUN_STATE.get().0 { green } else if PAUSED_BY_VPN.load(Ordering::Relaxed) { if t.dark { rgb(251,191,36) } else { rgb(180,110,0) } } else { t.disabled }
+                        if RUN_STATE.get().0 { green } else if VPN_ACTIVE.load(Ordering::Relaxed) && gui().cfg.vpn_pause { if t.dark { rgb(251,191,36) } else { rgb(180,110,0) } } else { t.disabled }
                     }
                     Some(u) if u.stat_tgws == h || u.timer_tgws == h => {
                         if RUN_STATE.get().1 { green } else { t.disabled }
                     }
+                    Some(u) if u.stat_custom == h || u.timer_custom == h => {
+                        if CUSTOM_RUNNING.get() { green } else { t.disabled }
+                    }
                     _ => t.text,
                 };
                 SetTextColor(wparam as HDC, color);
-                let panel = UI.get().map(|u| [u.name_zapret, u.name_tgws, u.stat_zapret, u.stat_tgws,
-                    u.timer_zapret, u.timer_tgws, u.custom_path].contains(&h)).unwrap_or(false);
+                let panel = UI.get().map(|u| [u.stat_zapret, u.stat_tgws, u.stat_custom,
+                    u.timer_zapret, u.timer_tgws, u.timer_custom, u.custom_path].contains(&h)).unwrap_or(false);
                 SetBkColor(wparam as HDC, if panel { t.box_bg } else { t.bg });
                 if panel { t.edit_brush as LRESULT } else { t.bg_brush as LRESULT }
             } else {
@@ -991,15 +1072,6 @@ pub(crate) unsafe extern "system" fn gui_proc(hwnd: HWND, msg: u32, wparam: WPAR
             draw_item(lparam);
             1
         }
-        WM_SETCURSOR => {
-            let over_link = UI.get().map(|u| u.link == wparam as isize).unwrap_or(false);
-            if over_link && (lparam & 0xFFFF) == 1 {
-                SetCursor(LoadCursorW(null_mut(), 32649usize as *const u16)); // IDC_HAND
-                1
-            } else {
-                DefWindowProcW(hwnd, msg, wparam, lparam)
-            }
-        }
         WM_COMMAND => {
             on_command(wparam, lparam);
             0
@@ -1016,7 +1088,6 @@ pub(crate) unsafe extern "system" fn gui_proc(hwnd: HWND, msg: u32, wparam: WPAR
             close_settings_window();
             if let Some(ui) = UI.get() {
                 DeleteObject(ui.font as *mut c_void);
-                DeleteObject(ui.font_link as *mut c_void);
                 DeleteObject(ui.font_heading as *mut c_void);
                 DeleteObject(ui.font_timer as *mut c_void);
             }
@@ -1025,6 +1096,8 @@ pub(crate) unsafe extern "system" fn gui_proc(hwnd: HWND, msg: u32, wparam: WPAR
                 DeleteObject(t.edit_brush as *mut c_void);
             }
             UI.set(None);
+            LAYOUT_CUSTOM.set(None);
+            CUSTOM_RUNNING.set(false);
             THEME.set(None);
             GUI_HWND.store(0, Ordering::Relaxed);
             0
@@ -1141,10 +1214,11 @@ pub(crate) unsafe fn create_settings_controls(hwnd: HWND) {
     button(hwnd, font, "Сохранить клавиши", (16, 432, 202, 28), ID_BTN_HOTKEY_SAVE);
     button(hwnd, font, "По умолчанию", (226, 432, 198, 28), ID_BTN_HOTKEY_RESET);
     let chk_roblox_dns = checkbox(hwnd, font, "Картинки Roblox через OpenDNS (файл hosts)", (16, 468, 408, 20), ID_CHK_ROBLOX_DNS);
-    label(hwnd, font, &format!("{}: {APP_VERSION}", translate("Версия программы")), (16, 496, 408, 18));
-    button(hwnd, font, "Проверить обновление", (16, 526, 170, 28), ID_BTN_CHECK_APP);
-    button(hwnd, font, "Журнал", (194, 526, 104, 28), ID_BTN_LOGS);
-    button(hwnd, font, "Закрыть", (306, 526, 118, 28), ID_BTN_SETTINGS_CLOSE);
+    let chk_vpn_pause = checkbox(hwnd, font, "Приостанавливать zapret при активном VPN", (16, 496, 408, 20), ID_CHK_VPN_PAUSE);
+    label(hwnd, font, &format!("{}: {APP_VERSION}", translate("Версия программы")), (16, 524, 408, 18));
+    button(hwnd, font, "Проверить обновление", (16, 554, 170, 28), ID_BTN_CHECK_APP);
+    button(hwnd, font, "Журнал", (194, 554, 104, 28), ID_BTN_LOGS);
+    button(hwnd, font, "Закрыть", (306, 554, 118, 28), ID_BTN_SETTINGS_CLOSE);
 
     SETTINGS_UI.set(Some(SettingsUi {
         chk_autostart,
@@ -1156,6 +1230,7 @@ pub(crate) unsafe fn create_settings_controls(hwnd: HWND) {
         chk_hide_console,
         chk_theme_auto,
         chk_roblox_dns,
+        chk_vpn_pause,
         chk_components,
         chk_hotkeys, chk_custom, hotkey_edits,
         font: font as isize,
@@ -1185,6 +1260,13 @@ pub(crate) unsafe fn on_settings_command(hwnd: HWND, wparam: WPARAM) {
         ID_CHK_AUTOSTART_WINDOW if code == BN_CLICKED => toggle_flag(id, ui.chk_autostart_window),
         ID_CHK_HIDE_CONSOLE if code == BN_CLICKED => toggle_flag(id, ui.chk_hide_console),
         ID_CHK_THEME_AUTO if code == BN_CLICKED => toggle_theme_auto(),
+        ID_CHK_VPN_PAUSE if code == BN_CLICKED => {
+            let enabled = !check_state(ID_CHK_VPN_PAUSE);
+            gui().cfg.vpn_pause = enabled;
+            persist_gui();
+            invalidate(ui.chk_vpn_pause);
+            thread::spawn(reconcile_vpn);
+        }
         ID_CHK_ROBLOX_DNS if code == BN_CLICKED => {
             let enabled = !check_state(ID_CHK_ROBLOX_DNS);
             gui().cfg.roblox_dns = enabled;
@@ -1530,19 +1612,13 @@ pub(crate) unsafe fn open_gui_window() {
     };
     RegisterClassExW(&wc); // повторная регистрация вернёт 0 — это нормально
 
-    let mut rc = RECT {
-        left: 0,
-        top: 0,
-        right: sc(CLIENT_W),
-        bottom: sc(CLIENT_H),
-    };
-    AdjustWindowRectEx(&mut rc, MAIN_STYLE, 0, 0);
+    let rc = main_window_rect(gui().cfg.custom_enabled);
     let w = rc.right - rc.left;
     let h = rc.bottom - rc.top;
     let x = ((GetSystemMetrics(0) - w) / 2).max(0);
     let y = ((GetSystemMetrics(1) - h) / 2).max(0);
 
-    let title = wide(&format!("TgWsZapret v{APP_VERSION} — {APP_BUILD_LABEL}"));
+    let title = wide(&format!("TgWsZapret v{APP_VERSION}"));
     let hwnd = CreateWindowExW(
         0,
         class.as_ptr(),
@@ -1900,6 +1976,26 @@ pub(crate) fn translate(text: &str) -> String {
         "Светлая" => "Light".into(),
         "Тёмная" => "Dark".into(),
         "Картинки Roblox через OpenDNS (файл hosts)" => "Roblox images via OpenDNS (hosts file)".into(),
+        "Приостанавливать zapret при активном VPN" => "Pause zapret while VPN is active".into(),
+        "Канал Telegram" => "Telegram channel".into(),
+        "Общая папка" => "Shared folder".into(),
+        "Запустить" => "Start".into(),
+        "Установить / обновить" => "Install / update".into(),
+        "Диагностика" => "Diagnostics".into(),
+        "Пауза zapret при VPN" => "Pause zapret on VPN".into(),
+        "не обнаружен" => "not detected".into(),
+        "нет адреса" => "no address".into(),
+        "соединение не установлено" => "connection failed".into(),
+        "Загрузка картинки Roblox" => "Roblox image download".into(),
+        "API миниатюр не вернул ссылку на CDN" => "Thumbnail API returned no CDN URL".into(),
+        "изображение получено" => "image received".into(),
+        "CDN не вернул изображение" => "CDN returned no image".into(),
+        "zapret приостановлен из-за активного VPN." => "zapret is paused while VPN is active.".into(),
+        "Своя программа уже запущена." => "The custom app is already running.".into(),
+        "Запуск своей программы запрошен." => "Custom app launch requested.".into(),
+        "Пауза VPN завершена: zapret запущен снова" => "VPN pause ended: zapret restarted.".into(),
+        "Пауза VPN завершена, но запустить zapret не удалось" => "VPN pause ended, but zapret could not restart.".into(),
+        "Пауза VPN завершена. zapret остаётся выключенным" => "VPN pause ended. zapret is still stopped.".into(),
         "Запускать выбранные компоненты с Windows" => "Start selected components with Windows".to_string(),
         "Глобальные горячие клавиши" => "Global hotkeys".to_string(),
         "Версия программы" => "Launcher version".to_string(),
@@ -2005,7 +2101,7 @@ pub(crate) fn translate(text: &str) -> String {
 pub(crate) const TIMER_TRAY: usize = 2;
 pub(crate) const WM_APP_LANGUAGE: u32 = 0x8000 + 5;
 pub(crate) const WM_APP_BUILD_ID: u32 = 0x8000 + 7;
-pub(crate) const BUILD_ID: usize = 0x05000003;
+pub(crate) const BUILD_ID: usize = 0x06000000;
 thread_local! {
     pub(crate) static TRAY: RefCell<Option<TrayIcon>> = RefCell::new(None);
     pub(crate) static LOGS_HWND: Cell<isize> = Cell::new(0);

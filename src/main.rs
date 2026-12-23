@@ -28,7 +28,7 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawFocusRect, DrawTextW, FillRect, FrameRect, GetDC,
+    CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawFocusRect, DrawTextW, Ellipse, FillRect, FrameRect, GetDC, GetStockObject, Polygon,
     GetDeviceCaps, HBRUSH, HDC, HFONT, InvalidateRect, LineTo, MoveToEx, RedrawWindow, ReleaseDC, SelectObject, SetBkColor,
     SetBkMode, SetTextColor, UpdateWindow,
 };
@@ -50,8 +50,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, FindWindowW, GetCursorPos, TrackPopupMenu,
     EnumWindows, GetClientRect, GetMessageW, GetSystemMetrics, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsDialogMessageW,
-    IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, LoadImageW, MSG, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW, SendMessageW, SetCursor,
-    SetForegroundWindow, SetTimer, SetWindowTextW, ShowWindow, TranslateMessage, WNDCLASSEXW,
+    IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, LoadImageW, MSG, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW, SendMessageW,
+    SetForegroundWindow, SetTimer, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, WNDCLASSEXW,
 };
 
 /// Канал проекта (новости и релизы). Личный аккаунт автора для связи по ошибкам: @fan4ez231.
@@ -60,7 +60,6 @@ const TELEGRAM_CHANNEL_URL: &str = "https://t.me/tgwszapret";
 /// Если в значении окажется YOUR_ (заглушка), проверка обновлений программы отключается.
 const SELF_REPO: &str = "fan4ez/TgWsZapret";
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
-const APP_BUILD_LABEL: &str = "WIP 3";
 const CONFIG_FILE_NAME: &str = "tgwszapret_config.json";
 /// Папка конфига фиксирована (путь к «общей папке» хранится внутри самого конфига, поэтому от неё не зависит).
 const CONFIG_DIR: &str = r"C:\tgwszapret";
@@ -148,7 +147,7 @@ fn run_app(autostart_launch: bool, after_update: bool) {
     if !got_instance {
         // Уже работает в трее. При ручном запуске просто открываем его окно.
         if !autostart_launch && !signal_existing_instance() {
-            let title = format!("TgWsZapret {APP_VERSION} — {APP_BUILD_LABEL}");
+            let title = format!("TgWsZapret {APP_VERSION}");
             let text = "Уже запущен другой экземпляр TgWsZapret.\r\nЗакройте его через «Выход» в трее и снова запустите новый EXE.\r\n\r\nAnother TgWsZapret instance is running. Exit it from the tray, then launch the new EXE.";
             unsafe { MessageBoxW(null_mut(), wide(text).as_ptr(), wide(&title).as_ptr(), 0x40); }
         }
@@ -169,7 +168,7 @@ fn run_app(autostart_launch: bool, after_update: bool) {
     set_log_dir(&log_dir);
     prune_old_logs();
     let exe_path = env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
-    log(&format!("TgWsZapret {APP_VERSION} ({APP_BUILD_LABEL}) | PID {} | {} | {}",
+    log(&format!("TgWsZapret {APP_VERSION} | PID {} | {} | {}",
         std::process::id(), exe_path, if autostart_launch { "Windows logon" } else { "Manual launch" }));
 
     if after_update {
@@ -216,7 +215,7 @@ fn run_app(autostart_launch: bool, after_update: bool) {
     }));
 
     if let Ok(tray) = TrayIconBuilder::new()
-        .with_tooltip(format!("TgWsZapret {APP_VERSION} — {APP_BUILD_LABEL}"))
+        .with_tooltip(format!("TgWsZapret {APP_VERSION}"))
         .with_icon(tray_icon())
         .build()
     {
@@ -296,7 +295,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.iter().any(|a| a == "--about" || a == "--version") {
         let path = env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
-        let info = format!("TgWsZapret {APP_VERSION} — {APP_BUILD_LABEL}\r\n\r\nEXE: {path}");
+        let info = format!("TgWsZapret {APP_VERSION}\r\n\r\nEXE: {path}");
         unsafe { MessageBoxW(null_mut(), wide(&info).as_ptr(), wide("TgWsZapret").as_ptr(), 0x40); }
         return;
     }

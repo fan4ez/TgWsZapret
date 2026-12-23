@@ -346,11 +346,10 @@ pub(crate) fn any_process_running(names: &[&str]) -> bool {
 
 fn kill_processes(names: &[&str], path: Option<&Path>) -> bool {
     use windows_sys::Win32::System::Threading::{
-        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
     };
 
     let mut terminated = false;
-    let mut image = Vec::new();
     find_process(names, |pid| {
         if pid == std::process::id() {
             return false;
@@ -365,13 +364,7 @@ fn kill_processes(names: &[&str], path: Option<&Path>) -> bool {
             if process.is_null() {
                 return false;
             }
-            let path_matches = path.is_none_or(|target| {
-                image.resize(32_768, 0);
-                let mut len = image.len() as u32;
-                QueryFullProcessImageNameW(process, 0, image.as_mut_ptr(), &mut len) != 0
-                    && fs::canonicalize(String::from_utf16_lossy(&image[..len as usize]))
-                        .is_ok_and(|actual| actual == target)
-            });
+            let path_matches = path.is_none_or(|target| process_matches_path(process, target));
             if path_matches && TerminateProcess(process, 1) != 0 {
                 terminated = true;
             }
@@ -380,6 +373,29 @@ fn kill_processes(names: &[&str], path: Option<&Path>) -> bool {
         false
     });
     terminated
+}
+
+unsafe fn process_matches_path(process: windows_sys::Win32::Foundation::HANDLE, target: &Path) -> bool {
+    use windows_sys::Win32::System::Threading::QueryFullProcessImageNameW;
+    let mut image = vec![0; 32_768];
+    let mut len = image.len() as u32;
+    QueryFullProcessImageNameW(process, 0, image.as_mut_ptr(), &mut len) != 0
+        && fs::canonicalize(String::from_utf16_lossy(&image[..len as usize]))
+            .is_ok_and(|actual| actual == target)
+}
+
+fn custom_program_running(path: &str) -> bool {
+    let Ok(target) = fs::canonicalize(path.trim()) else { return false; };
+    let name = target.file_name().and_then(|name| name.to_str()).unwrap_or("");
+    find_process(&[name], |pid| unsafe {
+        let process = OpenProcess(0x1000, 0, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+        if process.is_null() {
+            return false;
+        }
+        let matches = process_matches_path(process, &target);
+        CloseHandle(process);
+        matches
+    })
 }
 
 fn stop_custom_program(cfg: &SavedConfig) -> bool {
@@ -703,6 +719,9 @@ pub(crate) fn launch_component(comp: Component, default_dir: &str, path: &str) -
     let work_dir = work_dir_for(default_dir, path);
     match comp {
         Component::Zapret => {
+            if vpn_blocks_zapret() {
+                return Err("запуск приостановлен из-за активного VPN".into());
+            }
             // raw_arg + двойные кавычки: иначе cmd ломается на путях вида "general (ALT).bat"
             let mut cmd = Command::new("cmd");
             cmd.raw_arg(format!("/D /C \"\"{path}\"\"")).current_dir(work_dir);
@@ -810,6 +829,7 @@ pub(crate) fn custom_launch_selected(cfg: &SavedConfig) -> bool {
 
 pub(crate) fn start_selected(cfg: &SavedConfig) -> StartOutcome {
     let custom_selected = custom_launch_selected(cfg);
+    let vpn_blocked = cfg.use_zapret && vpn_blocks_zapret();
     if !cfg.use_zapret && !cfg.use_tgws && !custom_selected {
         return start_failed("Ничего не выбрано: отметь хотя бы один компонент.");
     }
@@ -818,7 +838,7 @@ pub(crate) fn start_selected(cfg: &SavedConfig) -> StartOutcome {
         return start_failed("Укажи существующий файл своей программы.");
     }
 
-    if cfg.use_zapret {
+    if cfg.use_zapret && !vpn_blocked {
         if cfg.zapret_bat_path.trim().is_empty() {
             return start_failed("Укажи путь к .bat файлу zapret (или нажми «Скачать / обновить zapret»).");
         }
@@ -841,7 +861,7 @@ pub(crate) fn start_selected(cfg: &SavedConfig) -> StartOutcome {
     let mut zapret_ok = false;
     let mut tgws_ok = false;
 
-    if cfg.use_zapret {
+    if cfg.use_zapret && !vpn_blocked {
         if component_active(Component::Zapret, "") {
             already.push("zapret");
             zapret_ok = true;
@@ -880,7 +900,7 @@ pub(crate) fn start_selected(cfg: &SavedConfig) -> StartOutcome {
                 format!("{} уже запущены.", already.join(" и "))
             }
         }
-        (true, true) if custom_selected => "".to_string(),
+        (true, true) if custom_selected || vpn_blocked => String::new(),
         (true, true) => "Нечего запускать.".to_string(),
     };
 
@@ -888,6 +908,10 @@ pub(crate) fn start_selected(cfg: &SavedConfig) -> StartOutcome {
         schedule_custom_launch(cfg);
         if !message.is_empty() { message.push_str(". "); }
         message.push_str(&format!("Своя программа: запуск через {} с", cfg.custom_delay));
+    }
+    if vpn_blocked {
+        if !message.is_empty() { message.push_str(" | "); }
+        message.push_str("zapret приостановлен из-за активного VPN.");
     }
 
     StartOutcome {
@@ -1078,6 +1102,10 @@ pub(crate) fn do_start() {
 }
 
 pub(crate) fn start_with_options(automatic: bool) {
+    start_components(automatic, None);
+}
+
+pub(crate) fn start_components(automatic: bool, only: Option<Component>) {
     let _operation = START_STOP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if SELECTING.load(Ordering::Relaxed) {
         set_status("Идёт подбор стратегии — подожди или нажми «Остановить всё».");
@@ -1103,6 +1131,11 @@ pub(crate) fn start_with_options(automatic: bool) {
         cfg.custom_enabled = false;
         log("Автозапуск выбранных компонентов");
     }
+    if let Some(comp) = only {
+        cfg.use_zapret = comp == Component::Zapret;
+        cfg.use_tgws = comp == Component::Tgws;
+        cfg.custom_enabled = false;
+    }
     let out = if automatic {
         // Missing files for one selected component must not prevent starting the other.
         let mut messages = Vec::new();
@@ -1120,9 +1153,14 @@ pub(crate) fn start_with_options(automatic: bool) {
         }
         StartOutcome { message: if messages.is_empty() { "Нечего запускать.".into() } else { messages.join(" | ") }, zapret_ok, tgws_ok }
     } else { start_selected(&cfg) };
-    WANT_ZAPRET.store(out.zapret_ok, Ordering::Relaxed);
-    WANT_TGWS.store(out.tgws_ok, Ordering::Relaxed);
+    if only != Some(Component::Tgws) {
+        WANT_ZAPRET.store(out.zapret_ok, Ordering::Relaxed);
+    }
+    if only != Some(Component::Zapret) {
+        WANT_TGWS.store(out.tgws_ok, Ordering::Relaxed);
+    }
     if out.zapret_ok {
+        PAUSED_BY_VPN.store(false, Ordering::Relaxed);
         roblox::start_dns_fallback();
     }
     // Если окна нет (запуск из трея) — сообщаем результат уведомлением
@@ -1214,7 +1252,9 @@ pub(crate) fn watchdog_loop() {
                     file_name_of(&cfg.tgws_file_path),
                 ),
             };
-            if !want || component_running(comp, &name) {
+            if !want || (comp == Component::Zapret && cfg.vpn_pause && VPN_ACTIVE.load(Ordering::Relaxed))
+                || component_running(comp, &name)
+            {
                 continue;
             }
 
@@ -1316,84 +1356,93 @@ pub(crate) const NOT_VPN: &[&str] = &[
 /// идёт маршрут в интернет, а не просто на наличие VPN-адаптеров в системе (иначе были бы ложные срабатывания
 /// от Hyper-V, Docker, VirtualBox).
 pub(crate) fn detect_vpn() -> Option<String> {
-    unsafe {
+    let mut previous = None;
+    for destination in [[1, 1, 1, 1], [8, 8, 8, 8], [9, 9, 9, 9]] {
         let mut index: u32 = 0;
-        if GetBestInterface(0x0101_0101, &mut index) != 0 {
-            return None;
+        if unsafe { GetBestInterface(u32::from_ne_bytes(destination), &mut index) } != 0
+            || previous == Some(index)
+        {
+            continue;
         }
-        let mut row: MIB_IFROW = std::mem::zeroed();
+        previous = Some(index);
+        let mut row: MIB_IFROW = unsafe { std::mem::zeroed() };
         row.dwIndex = index;
-        if GetIfEntry(&mut row) != 0 {
-            return None;
+        if unsafe { GetIfEntry(&mut row) } != 0 {
+            continue;
         }
         let len = (row.dwDescrLen as usize).min(row.bDescr.len());
         let raw = String::from_utf8_lossy(&row.bDescr[..len]).to_string();
         let descr = raw.trim_end_matches('\0').trim().to_string();
-        let lower = descr.to_lowercase();
-        if NOT_VPN.iter().any(|k| lower.contains(k)) {
-            return None;
+        if is_vpn_interface(&descr, row.dwType == 131) { // IF_TYPE_TUNNEL
+            return Some(if descr.is_empty() { "VPN".to_string() } else { descr });
         }
-        let tunnel_type = row.dwType == 131; // IF_TYPE_TUNNEL
-        if tunnel_type || VPN_HINTS.iter().any(|k| lower.contains(k)) {
-            Some(if descr.is_empty() { "VPN".to_string() } else { descr })
-        } else {
-            None
-        }
+    }
+    None
+}
+
+fn is_vpn_interface(description: &str, tunnel: bool) -> bool {
+    let lower = description.to_lowercase();
+    !NOT_VPN.iter().any(|k| lower.contains(k))
+        && (tunnel || VPN_HINTS.iter().any(|k| lower.contains(k)))
+}
+
+pub(crate) fn vpn_blocks_zapret() -> bool {
+    let enabled = gui().cfg.vpn_pause;
+    enabled && detect_vpn().is_some()
+}
+
+pub(crate) fn vpn_monitor_loop() {
+    loop {
+        reconcile_vpn();
+        thread::sleep(Duration::from_secs(3));
     }
 }
 
-/// Раз в несколько секунд проверяет VPN. Реагирует только на включение и выключение: если пользователь
-/// сам запустил zapret при включённом VPN, программа его не трогает.
-pub(crate) fn vpn_monitor_loop() {
-    let mut was_active = false;
-    loop {
-        thread::sleep(Duration::from_secs(5));
+pub(crate) fn reconcile_vpn() {
+    let _operation = START_STOP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let detected = detect_vpn();
+    VPN_ACTIVE.store(detected.is_some(), Ordering::Relaxed);
+    let (pause, resume, busy) = {
+        let g = gui();
+        (g.cfg.vpn_pause, g.cfg.vpn_resume, g.busy)
+    };
 
-        let detected = detect_vpn();
-        let active = detected.is_some();
-        VPN_ACTIVE.store(active, Ordering::Relaxed);
-        if active == was_active {
-            continue;
+    if let Some(name) = detected.filter(|_| pause) {
+        if SELECTING.load(Ordering::Relaxed) {
+            CANCEL.store(true, Ordering::Relaxed);
         }
-        was_active = active;
-        let _operation = START_STOP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let (pause, resume) = {
-            let g = gui();
-            (g.cfg.vpn_pause, g.cfg.vpn_resume)
-        };
-
-        if active {
-            if !pause || SELECTING.load(Ordering::Relaxed) {
-                continue;
+        if component_active(Component::Zapret, "") || WANT_ZAPRET.load(Ordering::Relaxed) {
+            let stopped = stop_component(Component::Zapret, "");
+            if !stopped && component_running(Component::Zapret, "") {
+                return;
             }
-            if component_running(Component::Zapret, "") {
-                let name = detected.unwrap_or_default();
-                stop_component(Component::Zapret, "");
-                WANT_ZAPRET.store(false, Ordering::Relaxed);
-                PAUSED_BY_VPN.store(true, Ordering::Relaxed);
-                let msg = format!("Включён VPN ({name}): zapret приостановлен");
-                report(msg.clone());
-                notify("VPN", &msg);
-                post_refresh();
-            }
-        } else if PAUSED_BY_VPN.swap(false, Ordering::Relaxed) {
-            if resume {
-                let cfg = gui().cfg.clone();
-                if Path::new(&cfg.zapret_bat_path).is_file()
-                    && launch_component(Component::Zapret, &cfg.default_dir, &cfg.zapret_bat_path).is_ok()
-                {
-                    WANT_ZAPRET.store(true, Ordering::Relaxed);
-                    let msg = "VPN отключён: zapret запущен снова";
-                    report(msg);
-                    notify("VPN", msg);
-                } else {
-                    report("VPN отключён, но запустить zapret не удалось");
-                }
-            } else {
-                report("VPN отключён. zapret остаётся выключенным (запусти его вручную)");
-            }
+            WANT_ZAPRET.store(false, Ordering::Relaxed);
+            PAUSED_BY_VPN.store(true, Ordering::Relaxed);
+            roblox::stop_dns_fallback();
+            let msg = format!("Включён VPN ({name}): zapret приостановлен");
+            report(msg.clone());
+            notify("VPN", &msg);
             post_refresh();
         }
+    } else if !busy && PAUSED_BY_VPN.swap(false, Ordering::Relaxed) {
+        if resume {
+            let cfg = gui().cfg.clone();
+            let running = component_active(Component::Zapret, "")
+                || (Path::new(&cfg.zapret_bat_path).is_file()
+                    && launch_component(Component::Zapret, &cfg.default_dir, &cfg.zapret_bat_path).is_ok());
+            if running {
+                WANT_ZAPRET.store(true, Ordering::Relaxed);
+                roblox::start_dns_fallback();
+                let msg = "Пауза VPN завершена: zapret запущен снова";
+                report(msg);
+                notify("VPN", msg);
+            } else {
+                report("Пауза VPN завершена, но запустить zapret не удалось");
+            }
+        } else {
+            report("Пауза VPN завершена. zapret остаётся выключенным");
+        }
+        post_refresh();
     }
 }
 
@@ -1529,6 +1578,26 @@ pub(crate) fn launch_custom(cfg: &SavedConfig) -> Result<(), String> {
 /// Запускает свою программу в фоне через заданную задержку (не блокирует запуск zapret).
 pub(crate) static CUSTOM_LAUNCH_GENERATION: AtomicU32 = AtomicU32::new(0);
 
+pub(crate) fn do_start_custom() {
+    let _operation = START_STOP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    CUSTOM_LAUNCH_GENERATION.fetch_add(1, Ordering::SeqCst);
+    let cfg = gui().cfg.clone();
+    if cfg.custom_enabled {
+        report(start_custom(&cfg));
+        post_refresh();
+    }
+}
+
+fn start_custom(cfg: &SavedConfig) -> String {
+    if custom_program_running(&cfg.custom_path) {
+        return "Своя программа уже запущена.".into();
+    }
+    match launch_custom(cfg) {
+        Ok(()) => "Запуск своей программы запрошен.".into(),
+        Err(e) => format!("Не удалось запустить свою программу: {e}"),
+    }
+}
+
 pub(crate) fn schedule_custom_launch(cfg: &SavedConfig) {
     let generation = CUSTOM_LAUNCH_GENERATION.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
     let cfg = cfg.clone();
@@ -1537,31 +1606,18 @@ pub(crate) fn schedule_custom_launch(cfg: &SavedConfig) {
         let _operation = START_STOP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         if CUSTOM_LAUNCH_GENERATION.load(Ordering::SeqCst) != generation { return; }
         { let g = gui(); if !custom_launch_selected(&g.cfg) || g.cfg.custom_path != cfg.custom_path { return; } }
-        let name = file_name_of(&cfg.custom_path);
-        if is_process_running(&name) {
-            log(&format!("Своя программа уже запущена: {name}"));
-            return;
-        }
-        match launch_custom(&cfg) {
-            Ok(()) => log(&format!(
-                "Запущена своя программа: {}{}",
-                cfg.custom_path,
-                if cfg.custom_admin { " (с правами администратора)" } else { "" }
-            )),
-            Err(e) => {
-                report(format!("Не удалось запустить свою программу: {e}"));
-                post_refresh();
-            }
-        }
+        report(start_custom(&cfg));
+        post_refresh();
     });
 }
 
 // Current process ages, independent of the launcher window or launcher restarts.
 // A missing age means a process was found but its creation time was inaccessible.
-pub(crate) fn component_ages(tgws_name: &str) -> [(bool, Option<u64>); 2] {
+pub(crate) fn component_ages(tgws_name: &str, custom_path: &str) -> [(bool, Option<u64>); 3] {
     use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::System::Threading::GetProcessTimes;
-    let mut result = [(false, None::<u64>); 2];
+    let mut result = [(false, None::<u64>); 3];
+    let custom_name = file_name_of(custom_path).to_lowercase();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
         .ok().map(|d| d.as_secs().saturating_add(11_644_473_600));
     unsafe {
@@ -1573,25 +1629,31 @@ pub(crate) fn component_ages(tgws_name: &str) -> [(bool, Option<u64>); 2] {
             loop {
                 let len = e.szExeFile.iter().position(|&x| x == 0).unwrap_or(e.szExeFile.len());
                 let name = String::from_utf16_lossy(&e.szExeFile[..len]);
-                let index = if ZAPRET_PROCESSES.iter().any(|n| name.eq_ignore_ascii_case(n)) {
-                    Some(0)
-                } else if !tgws_name.is_empty() && name.eq_ignore_ascii_case(tgws_name) {
-                    Some(1)
-                } else { None };
-                if let Some(i) = index {
-                    result[i].0 = true;
+                let mut matches = [
+                    ZAPRET_PROCESSES.iter().any(|n| name.eq_ignore_ascii_case(n)),
+                    name.eq_ignore_ascii_case(tgws_name),
+                    !custom_name.is_empty() && name.to_lowercase() == custom_name,
+                ];
+                if matches.iter().any(|&matched| matched) {
                     let h = OpenProcess(0x1000, 0, e.th32ProcessID); // PROCESS_QUERY_LIMITED_INFORMATION
+                    if matches[2] {
+                        matches[2] = !h.is_null() && fs::canonicalize(custom_path)
+                            .is_ok_and(|target| process_matches_path(h, &target));
+                    }
+                    let mut age = None;
                     if !h.is_null() {
                         let (mut created, mut exit, mut kernel, mut user): (FILETIME, FILETIME, FILETIME, FILETIME) = std::mem::zeroed();
                         if GetProcessTimes(h, &mut created, &mut exit, &mut kernel, &mut user) != 0 {
                             let ticks = ((created.dwHighDateTime as u64) << 32) | created.dwLowDateTime as u64;
-                            if let Some(now) = now {
-                                let age = now.saturating_sub(ticks / 10_000_000);
-                                // Oldest matching live process if multiple copies are running.
-                                result[i].1 = Some(result[i].1.map_or(age, |old| old.max(age)));
-                            }
+                            age = now.map(|now| now.saturating_sub(ticks / 10_000_000));
                         }
                         CloseHandle(h);
+                    }
+                    for (state, matched) in result.iter_mut().zip(matches) {
+                        if matched {
+                            state.0 = true;
+                            state.1 = state.1.max(age);
+                        }
                     }
                 }
                 if Process32NextW(snap, &mut e) == 0 { break; }
@@ -1632,6 +1694,14 @@ mod feature_tests {
         assert_eq!(format_uptime(0), "00:00:00");
         assert_eq!(format_uptime(3661), "01:01:01");
         assert_eq!(format_uptime(90061), "25:01:01");
+    }
+
+    #[test]
+    fn vpn_adapter_detection_ignores_local_virtual_adapters() {
+        assert!(is_vpn_interface("WireGuard Tunnel", false));
+        assert!(is_vpn_interface("Company tunnel driver", true));
+        assert!(!is_vpn_interface("Hyper-V Virtual Ethernet Adapter", true));
+        assert!(!is_vpn_interface("Intel Ethernet", false));
     }
     #[test]
     fn migration_defaults() {

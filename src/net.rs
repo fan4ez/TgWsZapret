@@ -941,6 +941,35 @@ pub(crate) fn probe_url(url: &str, secs: u64) -> bool {
     }
 }
 
+pub(crate) static DIAGNOSTICS_RUNNING: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn run_diagnostics() {
+    if DIAGNOSTICS_RUNNING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    post_refresh();
+    let cfg = gui().cfg.clone();
+    let vpn = detect_vpn().unwrap_or_else(|| translate("не обнаружен"));
+    let zapret = component_running(Component::Zapret, "");
+    let tgws = component_running(Component::Tgws, &file_name_of(&cfg.tgws_file_path));
+    let state = |running| translate(if running { "работает" } else { "остановлен" });
+    let policy = translate(if cfg.vpn_pause { "вкл." } else { "выкл." });
+    let mut lines = vec![
+        format!("zapret: {}", state(zapret)),
+        format!("tgwsproxy: {}", state(tgws)),
+        format!("VPN: {vpn}"),
+        format!("{}: {policy}", translate("Пауза zapret при VPN")),
+    ];
+    lines.extend(roblox::diagnose_images());
+    let summary = lines.join("\r\n");
+    log(&format!("Диагностика | {}", lines.join(" | ")));
+    let title = wide(&translate("Диагностика"));
+    let text = wide(&summary);
+    unsafe { MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), BOX_INFO); }
+    DIAGNOSTICS_RUNNING.store(false, Ordering::Release);
+    post_refresh();
+}
+
 /// Быстрая предпроверка: по одному ключевому адресу каждого сервиса (Discord, YouTube, SoundCloud) — индексы в PROBES.
 pub(crate) const QUICK_PROBES: [usize; 3] = [0, 2, 4];
 
@@ -1043,6 +1072,11 @@ pub(crate) fn restore_zapret(was_running: bool, prev_bat: &str, default_dir: &st
 pub(crate) fn run_autoselect() {
     {
         let _operation = START_STOP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if vpn_blocks_zapret() {
+            report("zapret приостановлен из-за активного VPN.");
+            post_refresh();
+            return;
+        }
         let mut g = gui();
         if g.busy {
             g.status = "Подожди: сейчас выполняется другая операция.".to_string();
