@@ -219,18 +219,10 @@ cargo build --release
 - **Проверка файла.** Сравните хэш: `Get-FileHash .\tgwszapret.exe -Algorithm SHA256`. Происхождение сборки проверяется командой `gh attestation verify tgwszapret.exe --repo fan4ez/TgWsZapret`.
 - **Что делает программа.** Подробности и контакты для сообщений об уязвимостях в [SECURITY.md](SECURITY.md).
 
+
 ### Антивирусы
 
 Приложение взаимодействует с сетевыми компонентами, поэтому некоторые антивирусы могут выдавать ложные эвристические срабатывания. При предупреждении проверьте цифровую подпись, источник файла, контрольную сумму и подтверждение происхождения сборки. О подозрительных срабатываниях сообщайте автору; не отключайте защиту ради запуска непроверенного файла.
-
-### Code Signing Policy
-
-Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
-
-- **Committers and Reviewers:** [fan4ez](https://github.com)
-- **Approvers:** [fan4ez](https://github.com)
-- **Privacy Policy:** This program does not collect or transmit any personal data or telemetry to third parties.
-
 
 ## Контакты
 
