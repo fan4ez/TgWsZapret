@@ -49,9 +49,26 @@ enum ThemeMode {
     Light,
     Dark,
     Oled,
+    Mint,
+    Indigo,
+    Sunset,
+    Rose,
 }
 
 fn configured_theme(cfg: &SavedConfig) -> Option<ThemeMode> {
+    let named = match cfg.theme.trim().to_ascii_lowercase().as_str() {
+        "light" => Some(ThemeMode::Light),
+        "dark" => Some(ThemeMode::Dark),
+        "oled" => Some(ThemeMode::Oled),
+        "mint" => Some(ThemeMode::Mint),
+        "indigo" => Some(ThemeMode::Indigo),
+        "sunset" => Some(ThemeMode::Sunset),
+        "rose" => Some(ThemeMode::Rose),
+        _ => None,
+    };
+    if named.is_some() {
+        return named;
+    }
     cfg.dark_mode.map(|dark| match (dark, cfg.oled) {
         (false, _) => ThemeMode::Light,
         (true, false) => ThemeMode::Dark,
@@ -65,44 +82,44 @@ fn current_theme() -> ThemeMode {
 }
 
 unsafe fn make_theme(mode: ThemeMode) -> Theme {
-    let dark = mode != ThemeMode::Light;
-    if dark {
-        let oled = mode == ThemeMode::Oled;
-        let bg = if oled { rgb(0, 0, 0) } else { rgb(25, 28, 34) };
-        let edit_bg = if oled { rgb(12, 12, 12) } else { rgb(37, 42, 50) };
-        Theme {
-            mode,
-            dark,
-            bg,
-            text: rgb(240, 240, 240),
-            btn_bg: if oled { rgb(18, 18, 18) } else { rgb(42, 47, 56) },
-            btn_border: if oled { rgb(60, 60, 60) } else { rgb(67, 75, 88) },
-            btn_pressed: if oled { rgb(35, 35, 35) } else { rgb(59, 67, 80) },
-            disabled: rgb(120, 120, 120),
-            accent: rgb(0, 120, 215),
-            box_bg: edit_bg,
-            box_border: rgb(150, 150, 150),
-            bg_brush: CreateSolidBrush(bg) as isize,
-            edit_brush: CreateSolidBrush(edit_bg) as isize,
-        }
-    } else {
-        let bg = rgb(244, 246, 249);
-        let edit_bg = rgb(255, 255, 255);
-        Theme {
-            mode,
-            dark,
-            bg,
-            text: rgb(0, 0, 0),
-            btn_bg: rgb(255, 255, 255),
-            btn_border: rgb(190, 199, 212),
-            btn_pressed: rgb(204, 228, 247),
-            disabled: rgb(150, 150, 150),
-            accent: rgb(0, 120, 215),
-            box_bg: edit_bg,
-            box_border: rgb(80, 80, 80),
-            bg_brush: CreateSolidBrush(bg) as isize,
-            edit_brush: CreateSolidBrush(edit_bg) as isize,
-        }
+    let palette = match mode {
+        ThemeMode::Light => (false, rgb(244, 246, 249), rgb(255, 255, 255), rgb(0, 0, 0),
+            rgb(255, 255, 255), rgb(190, 199, 212), rgb(204, 228, 247), rgb(150, 150, 150),
+            rgb(0, 120, 215), rgb(80, 80, 80)),
+        ThemeMode::Dark => (true, rgb(25, 28, 34), rgb(37, 42, 50), rgb(240, 240, 240),
+            rgb(42, 47, 56), rgb(67, 75, 88), rgb(59, 67, 80), rgb(120, 120, 120),
+            rgb(0, 120, 215), rgb(150, 150, 150)),
+        ThemeMode::Oled => (true, rgb(0, 0, 0), rgb(12, 12, 12), rgb(240, 240, 240),
+            rgb(18, 18, 18), rgb(60, 60, 60), rgb(35, 35, 35), rgb(120, 120, 120),
+            rgb(0, 160, 255), rgb(150, 150, 150)),
+        ThemeMode::Mint => (true, rgb(18, 34, 32), rgb(25, 49, 45), rgb(237, 255, 249),
+            rgb(31, 61, 56), rgb(56, 108, 97), rgb(42, 83, 76), rgb(145, 180, 170),
+            rgb(66, 211, 170), rgb(92, 145, 131)),
+        ThemeMode::Indigo => (true, rgb(22, 24, 44), rgb(31, 34, 64), rgb(241, 242, 255),
+            rgb(44, 48, 85), rgb(82, 90, 153), rgb(57, 63, 110), rgb(145, 148, 185),
+            rgb(125, 132, 255), rgb(110, 117, 180)),
+        ThemeMode::Sunset => (true, rgb(42, 26, 27), rgb(61, 36, 37), rgb(255, 243, 238),
+            rgb(82, 43, 43), rgb(147, 74, 63), rgb(111, 58, 56), rgb(190, 150, 145),
+            rgb(255, 137, 102), rgb(172, 100, 91)),
+        ThemeMode::Rose => (true, rgb(40, 24, 35), rgb(60, 34, 52), rgb(255, 241, 249),
+            rgb(80, 43, 68), rgb(145, 77, 117), rgb(107, 59, 91), rgb(190, 145, 170),
+            rgb(242, 117, 181), rgb(172, 96, 142)),
+    };
+    let (dark, bg, edit_bg, text, btn_bg, btn_border, btn_pressed, disabled, accent, box_border) = palette;
+    Theme {
+        mode,
+        dark,
+        bg,
+        text,
+        btn_bg,
+        btn_border,
+        btn_pressed,
+        disabled,
+        accent,
+        box_bg: edit_bg,
+        box_border,
+        bg_brush: CreateSolidBrush(bg) as isize,
+        edit_brush: CreateSolidBrush(edit_bg) as isize,
     }
 }
 
@@ -539,7 +556,7 @@ pub(crate) fn check_state(id: i32) -> bool {
         ID_CHK_APPUPD => g.cfg.check_app_updates,
         ID_CHK_AUTOSTART_WINDOW => g.cfg.autostart_show_window,
         ID_CHK_HIDE_CONSOLE => g.cfg.hide_console,
-        ID_CHK_THEME_AUTO => g.cfg.dark_mode.is_none(),
+        ID_CHK_THEME_AUTO => configured_theme(&g.cfg).is_none(),
         ID_CHK_ROBLOX_DNS => g.cfg.roblox_dns,
         ID_CHK_VPN_PAUSE => g.cfg.vpn_pause,
         ID_CHK_COMPONENT_AUTO => g.cfg.autostart_components,
@@ -1458,7 +1475,15 @@ unsafe fn set_titlebar_theme(hwnd: HWND, mode: ThemeMode) {
     if DwmSetWindowAttribute(hwnd, 20, (&dark as *const i32).cast(), 4) != 0 {
         DwmSetWindowAttribute(hwnd, 19, (&dark as *const i32).cast(), 4);
     }
-    let caption = if mode == ThemeMode::Oled { 0 } else { u32::MAX };
+    let caption = match mode {
+        ThemeMode::Light => rgb(255, 255, 255),
+        ThemeMode::Dark => rgb(25, 28, 34),
+        ThemeMode::Oled => rgb(0, 0, 0),
+        ThemeMode::Mint => rgb(18, 54, 49),
+        ThemeMode::Indigo => rgb(31, 34, 70),
+        ThemeMode::Sunset => rgb(62, 34, 35),
+        ThemeMode::Rose => rgb(59, 31, 51),
+    };
     DwmSetWindowAttribute(hwnd, 35, (&caption as *const u32).cast(), 4); // DWMWA_CAPTION_COLOR
 }
 
@@ -1512,6 +1537,7 @@ unsafe fn apply_theme(mode: ThemeMode) {
 unsafe fn select_theme(mode: Option<ThemeMode>) {
     {
         let mut g = gui();
+        g.cfg.theme = mode.map(theme_key).unwrap_or_default().to_string();
         g.cfg.dark_mode = mode.map(|mode| mode != ThemeMode::Light);
         g.cfg.oled = mode == Some(ThemeMode::Oled);
     }
@@ -1533,6 +1559,10 @@ unsafe fn show_theme_menu(button: HWND) {
         (Some(ThemeMode::Light), "Светлая"),
         (Some(ThemeMode::Dark), "Тёмная"),
         (Some(ThemeMode::Oled), "OLED"),
+        (Some(ThemeMode::Mint), "Мята"),
+        (Some(ThemeMode::Indigo), "Индиго"),
+        (Some(ThemeMode::Sunset), "Закат"),
+        (Some(ThemeMode::Rose), "Роза"),
     ];
     let selected = configured_theme(&gui().cfg);
     for (index, (mode, label)) in choices.iter().enumerate() {
@@ -1544,7 +1574,7 @@ unsafe fn show_theme_menu(button: HWND) {
         let owner = GUI_HWND.load(Ordering::Relaxed) as HWND;
         // TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTALIGN
         let command = TrackPopupMenu(menu, 0x0100 | 0x0080 | 0x0008, rc.right, rc.bottom, 0, owner, null());
-        if command > 0 {
+        if command > 0 && (command as usize) <= choices.len() {
             select_theme(choices[command as usize - 1].0);
         }
     }
@@ -1558,6 +1588,18 @@ pub(crate) unsafe fn toggle_theme_auto() {
         select_theme(Some(current_theme()));
     } else {
         select_theme(None);
+    }
+}
+
+fn theme_key(mode: ThemeMode) -> &'static str {
+    match mode {
+        ThemeMode::Light => "light",
+        ThemeMode::Dark => "dark",
+        ThemeMode::Oled => "oled",
+        ThemeMode::Mint => "mint",
+        ThemeMode::Indigo => "indigo",
+        ThemeMode::Sunset => "sunset",
+        ThemeMode::Rose => "rose",
     }
 }
 
@@ -1975,6 +2017,11 @@ pub(crate) fn translate(text: &str) -> String {
         "Тема как в Windows" | "Как в Windows" => "Use Windows theme".into(),
         "Светлая" => "Light".into(),
         "Тёмная" => "Dark".into(),
+        "OLED" => "OLED".into(),
+        "Мята" => "Mint".into(),
+        "Индиго" => "Indigo".into(),
+        "Закат" => "Sunset".into(),
+        "Роза" => "Rose".into(),
         "Картинки Roblox через OpenDNS (файл hosts)" => "Roblox images via OpenDNS (hosts file)".into(),
         "Приостанавливать zapret при активном VPN" => "Pause zapret while VPN is active".into(),
         "Канал Telegram" => "Telegram channel".into(),

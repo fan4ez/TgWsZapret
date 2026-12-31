@@ -475,6 +475,9 @@ pub(crate) struct SavedConfig {
     /// Полностью чёрный фон в тёмной теме (для OLED-мониторов)
     #[serde(default)]
     pub(crate) oled: bool,
+    /// Выбранная цветовая тема. Пустое значение сохраняет совместимость со старыми конфигурациями.
+    #[serde(default)]
+    pub(crate) theme: String,
     #[serde(default)]
     pub(crate) roblox_dns: bool,
     /// Останавливать zapret при включении VPN
@@ -553,6 +556,7 @@ impl Default for SavedConfig {
             dark_mode: None,
             last_strategy: String::new(),
             oled: false,
+            theme: String::new(),
             roblox_dns: false,
             vpn_pause: false,
             vpn_resume: true,
@@ -1370,6 +1374,11 @@ pub(crate) fn detect_vpn() -> Option<String> {
         if unsafe { GetIfEntry(&mut row) } != 0 {
             continue;
         }
+        // Не учитываем отключённые или неактивные виртуальные адаптеры. Они часто
+        // остаются в системе после удаления VPN и давали ложные срабатывания.
+        if row.dwOperStatus != 1 { // IF_OPER_STATUS_OPERATIONAL
+            continue;
+        }
         let len = (row.dwDescrLen as usize).min(row.bDescr.len());
         let raw = String::from_utf8_lossy(&row.bDescr[..len]).to_string();
         let descr = raw.trim_end_matches('\0').trim().to_string();
@@ -1382,8 +1391,11 @@ pub(crate) fn detect_vpn() -> Option<String> {
 
 fn is_vpn_interface(description: &str, tunnel: bool) -> bool {
     let lower = description.to_lowercase();
-    !NOT_VPN.iter().any(|k| lower.contains(k))
-        && (tunnel || VPN_HINTS.iter().any(|k| lower.contains(k)))
+    let hinted = VPN_HINTS.iter().any(|k| lower.contains(k));
+    let known_tunnel = tunnel && ["wireguard", "wintun", "openvpn", "amnezia", "nordlynx", "tailscale", "sing-tun"]
+        .iter()
+        .any(|k| lower.contains(k));
+    !NOT_VPN.iter().any(|k| lower.contains(k)) && (hinted || known_tunnel)
 }
 
 pub(crate) fn vpn_blocks_zapret() -> bool {
@@ -1699,7 +1711,8 @@ mod feature_tests {
     #[test]
     fn vpn_adapter_detection_ignores_local_virtual_adapters() {
         assert!(is_vpn_interface("WireGuard Tunnel", false));
-        assert!(is_vpn_interface("Company tunnel driver", true));
+        assert!(is_vpn_interface("Company VPN tunnel", true));
+        assert!(!is_vpn_interface("Company tunnel driver", true));
         assert!(!is_vpn_interface("Hyper-V Virtual Ethernet Adapter", true));
         assert!(!is_vpn_interface("Intel Ethernet", false));
     }
