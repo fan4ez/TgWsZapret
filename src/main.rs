@@ -73,9 +73,11 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 /// Адреса для проверки стратегии zapret: (сервис, адрес). Достаточно любого HTTP-ответа — значит, соединение не режется.
 /// У SoundCloud проверяется не только страница, но и адреса API и потокового звука: сайт может открываться,
 /// а треки при этом не играть.
-const PROBES: [(&str, &str); 10] = [
+const PROBES: [(&str, &str); 12] = [
     ("Discord", "https://discord.com"),
+    ("Discord", "https://discord.com/api/v10/gateway"),
     ("Discord", "https://cdn.discordapp.com"),
+    ("Discord", "https://gateway.discord.gg"),
     ("YouTube", "https://www.youtube.com"),
     ("YouTube", "https://i.ytimg.com"),
     ("SoundCloud", "https://soundcloud.com"),
@@ -85,10 +87,18 @@ const PROBES: [(&str, &str); 10] = [
     ("SoundCloud", "https://cf-hls-media.sndcdn.com"),
     ("SoundCloud", "https://playback.media-streaming.soundcloud.cloud"),
 ];
-/// Домены SoundCloud для списков zapret (по гайдам Flowseal #7449 и #10621). Поддомены учитываются автоматически,
-/// но адреса, с которых идёт сам звук (потоковые CDN и cloudfront), перечислены явно: без них страница
-/// открывается, а треки не играют.
-const EXTRA_HOSTS: [&str; 25] = [
+/// Домены Discord и SoundCloud для списков zapret. Поддомены учитываются автоматически,
+/// но адреса CDN и потоков перечислены явно, иначе страница может открываться,
+/// а приложение или треки работать нестабильно.
+const EXTRA_HOSTS: [&str; 33] = [
+    "discord.com",
+    "discord.gg",
+    "discordapp.com",
+    "discordcdn.com",
+    "cdn.discordapp.com",
+    "media.discordapp.net",
+    "images-ext-1.discordapp.net",
+    "gateway.discord.gg",
     "soundcloud.com",
     "sndcdn.com",
     "soundcloud.cloud",

@@ -834,6 +834,14 @@ pub(crate) fn custom_launch_selected(cfg: &SavedConfig) -> bool {
 pub(crate) fn start_selected(cfg: &SavedConfig) -> StartOutcome {
     let custom_selected = custom_launch_selected(cfg);
     let vpn_blocked = cfg.use_zapret && vpn_blocks_zapret();
+    if vpn_blocked && (component_active(Component::Zapret, "") || WANT_ZAPRET.load(Ordering::Relaxed)) {
+        // Если VPN включили до нажатия «Запустить», не оставляем уже работающий
+        // zapret ждать следующего прохода фонового монитора.
+        stop_component(Component::Zapret, "");
+        WANT_ZAPRET.store(false, Ordering::Relaxed);
+        PAUSED_BY_VPN.store(true, Ordering::Relaxed);
+        roblox::stop_dns_fallback();
+    }
     if !cfg.use_zapret && !cfg.use_tgws && !custom_selected {
         return start_failed("Ничего не выбрано: отметь хотя бы один компонент.");
     }
@@ -1424,8 +1432,22 @@ pub(crate) fn reconcile_vpn() {
             CANCEL.store(true, Ordering::Relaxed);
         }
         if component_active(Component::Zapret, "") || WANT_ZAPRET.load(Ordering::Relaxed) {
-            let stopped = stop_component(Component::Zapret, "");
-            if !stopped && component_running(Component::Zapret, "") {
+            // Batch-файл может породить winws отдельным процессом. Одного вызова
+            // stop_component недостаточно, поэтому ждём фактического завершения
+            // и повторяем остановку в течение короткого окна.
+            let deadline = Instant::now() + Duration::from_secs(4);
+            loop {
+                stop_component(Component::Zapret, "");
+                if !component_running(Component::Zapret, "") && !recently_launched(Component::Zapret) {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(150));
+            }
+            if component_running(Component::Zapret, "") {
+                report("VPN обнаружен, но процесс zapret ещё не завершился");
                 return;
             }
             WANT_ZAPRET.store(false, Ordering::Relaxed);

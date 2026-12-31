@@ -893,7 +893,7 @@ pub(crate) fn append_missing_lines(path: &Path, lines: &[&str]) -> Result<usize,
     Ok(missing.len())
 }
 
-/// Добавляет домены SoundCloud в пользовательский список zapret (lists\list-general-user.txt).
+/// Добавляет домены Discord и SoundCloud в пользовательский список zapret (lists\list-general-user.txt).
 /// Если ни один батник не подключает этот файл, дополнительно дописывает их в lists\list-general.txt.
 pub(crate) fn ensure_extra_hosts(zapret_root: &Path) -> Result<usize, String> {
     let mut txts: Vec<PathBuf> = Vec::new();
@@ -928,17 +928,24 @@ pub(crate) fn ensure_extra_hosts(zapret_root: &Path) -> Result<usize, String> {
 }
 
 pub(crate) fn probe_url(url: &str, secs: u64) -> bool {
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(secs))
-        .timeout_read(Duration::from_secs(secs))
-        .timeout(Duration::from_secs(secs + 2))
-        .build();
-    match agent.get(url).set("User-Agent", USER_AGENT).call() {
-        Ok(_) => true,
-        // Любой HTTP-ответ (даже 403/404) означает, что соединение с сайтом не заблокировано
-        Err(ureq::Error::Status(_, _)) => true,
-        Err(_) => false,
+    // Маршрут и CDN могут кратко менять состояние. Две попытки уменьшают
+    // ложные провалы диагностики, но не маскируют устойчивую ошибку.
+    for attempt in 0..2 {
+        let timeout = if attempt == 0 { secs } else { secs.max(2) / 2 };
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(timeout))
+            .timeout_read(Duration::from_secs(timeout))
+            .timeout(Duration::from_secs(timeout + 2))
+            .build();
+        match agent.get(url).set("User-Agent", USER_AGENT).call() {
+            Ok(_) => return true,
+            // Любой HTTP-ответ (даже 403/404) означает, что соединение с сайтом не заблокировано
+            Err(ureq::Error::Status(_, _)) => return true,
+            Err(_) if attempt == 0 => thread::sleep(Duration::from_millis(150)),
+            Err(_) => {}
+        }
     }
+    false
 }
 
 pub(crate) static DIAGNOSTICS_RUNNING: AtomicBool = AtomicBool::new(false);
@@ -1143,10 +1150,10 @@ pub(crate) fn autoselect_inner() {
 
     match ensure_extra_hosts(&root) {
         Ok(added) if added > 0 => log(&format!(
-            "Подбор: в списки zapret добавлены домены SoundCloud (записей: {added})"
+            "Подбор: в списки zapret добавлены домены Discord и SoundCloud (записей: {added})"
         )),
         Ok(_) => {}
-        Err(e) => log(&format!("Подбор: не удалось добавить домены SoundCloud в списки zapret: {e}")),
+        Err(e) => log(&format!("Подбор: не удалось добавить домены Discord и SoundCloud в списки zapret: {e}")),
     }
 
     let perfect = max_score();

@@ -40,8 +40,10 @@ windows-sys = { version = "0.59", features = [
 winres = "0.1"
 
 [profile.release]
-opt-level = "z"
-lto = true
-codegen-units = 1
+opt-level = 3
+# Thin LTO и несколько codegen units оставляют обычную структуру PE-файла.
+# Это уменьшает число эвристических срабатываний на сильно слитых бинарниках.
+lto = "thin"
+codegen-units = 16
 panic = "abort"
-strip = true
+strip = "debuginfo"
