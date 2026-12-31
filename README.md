@@ -1,6 +1,6 @@
 # TgWsZapret — TGWS + Zapret Launcher
 
-> **Версия исходников: 6.0.0.** Готовые сборки: [GitHub Releases](https://github.com/fan4ez/TgWsZapret/releases).
+> **Версия исходников: 6.1.0.** Готовые сборки: [GitHub Releases](https://github.com/fan4ez/TgWsZapret/releases).
 
 [![Сборка](https://github.com/fan4ez/TgWsZapret/actions/workflows/build.yml/badge.svg)](https://github.com/fan4ez/TgWsZapret/actions/workflows/build.yml)
 [![Последний релиз](https://img.shields.io/github/v/release/fan4ez/TgWsZapret)](https://github.com/fan4ez/TgWsZapret/releases/latest)
@@ -10,6 +10,14 @@
 
 Написан на Rust с нативным интерфейсом Win32, без тяжёлого графического фреймворка.
 
+## Новое в 6.1.0
+
+- Определение VPN через сетевой адаптер, системный proxy Windows, proxy-переменные и proxy-core процессы.
+- Диагностика показывает внешний IP и найденный proxy.
+- Zapret действительно останавливается при включении VPN и запускается снова после отключения.
+- Добавлены цветовые темы Мята, Индиго, Закат и Роза вместе с OLED.
+- Проверки Discord и SoundCloud получили повторные попытки и расширенные CDN-списки.
+- Release-сборка использует Thin LTO и сохраняет больше информации о бинарнике для прозрачности анализа.
 ## Новое в 6.0.0
 
 - Единые строки zapret, tgwsproxy и своей программы с состоянием, временем работы, кнопками запуска и остановки.
@@ -112,7 +120,7 @@ cargo build --release
 
 Проверить вручную можно в окне настроек (кнопка «Проверить обновление») или в меню трея. Автопроверка отключается галочкой «Проверять обновления программы».
 
-**Для автора релизов.** Репозиторий для проверки задан константой `SELF_REPO` в `main.rs`. GitHub Actions собирает и публикует `tgwszapret.exe` при отправке тега, совпадающего с версией в `Cargo.toml`, например `6.0.0` (без `v`).
+**Для автора релизов.** Репозиторий для проверки задан константой `SELF_REPO` в `main.rs`. GitHub Actions собирает и публикует `tgwszapret.exe` при отправке тега, совпадающего с версией в `Cargo.toml`, например `6.1.0` (без `v`).
 
 ## Подбор стратегии zapret
 
