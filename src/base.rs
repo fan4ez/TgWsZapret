@@ -1400,7 +1400,79 @@ pub(crate) fn detect_vpn() -> Option<String> {
             return Some(if descr.is_empty() { "VPN".to_string() } else { descr });
         }
     }
+    detect_system_proxy().or_else(detect_proxy_process)
+}
+
+/// Определяет прокси Windows и прокси, переданный через окружение. VPN-клиенты
+/// в proxy-режиме часто не создают отдельный сетевой адаптер.
+pub(crate) fn detect_system_proxy() -> Option<String> {
+    unsafe {
+        let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
+        let enabled_name = wide("ProxyEnable");
+        let mut enabled: u32 = 0;
+        let mut size = size_of::<u32>() as u32;
+        let enabled_ok = RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            enabled_name.as_ptr(),
+            0x10,
+            null_mut(),
+            &mut enabled as *mut u32 as *mut c_void,
+            &mut size,
+        ) == 0;
+        if enabled_ok && enabled != 0 {
+            let proxy_name = wide("ProxyServer");
+            let mut buffer = vec![0u16; 2048];
+            let mut bytes = (buffer.len() * size_of::<u16>()) as u32;
+            if RegGetValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                proxy_name.as_ptr(),
+                0x2,
+                null_mut(),
+                buffer.as_mut_ptr() as *mut c_void,
+                &mut bytes,
+            ) == 0
+            {
+                let len = (bytes as usize / size_of::<u16>()).saturating_sub(1);
+                let value = String::from_utf16_lossy(&buffer[..len.min(buffer.len())])
+                    .trim()
+                    .to_string();
+                if !value.is_empty() {
+                    return Some(format!("системный прокси: {value}"));
+                }
+            }
+            return Some("системный прокси включён".to_string());
+        }
+    }
+
+    for key in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"] {
+        if let Ok(value) = env::var(key) {
+            let value = value.trim();
+            if !value.is_empty() {
+                return Some(format!("прокси окружения: {value}"));
+            }
+        }
+    }
     None
+}
+
+const PROXY_CORE_PROCESSES: &[(&str, &str)] = &[
+    ("xray.exe", "xray"),
+    ("v2ray.exe", "v2ray"),
+    ("sing-box.exe", "sing-box"),
+    ("mihomo.exe", "mihomo"),
+    ("clash.exe", "clash"),
+    ("clash-meta.exe", "clash-meta"),
+    ("tun2socks.exe", "tun2socks"),
+    ("hysteria.exe", "hysteria"),
+    ("naive.exe", "naiveproxy"),
+];
+
+fn detect_proxy_process() -> Option<String> {
+    PROXY_CORE_PROCESSES.iter().find_map(|(process, label)| {
+        any_process_running(&[*process]).then(|| format!("proxy-клиент: {label}"))
+    })
 }
 
 fn is_vpn_interface(description: &str, tunnel: bool) -> bool {

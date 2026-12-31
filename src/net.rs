@@ -950,6 +950,31 @@ pub(crate) fn probe_url(url: &str, secs: u64) -> bool {
 
 pub(crate) static DIAGNOSTICS_RUNNING: AtomicBool = AtomicBool::new(false);
 
+/// Получает внешний IPv4/IPv6 через несколько независимых сервисов.
+pub(crate) fn public_ip() -> Option<String> {
+    for url in [
+        "https://api.ipify.org",
+        "https://ifconfig.me/ip",
+        "https://icanhazip.com",
+    ] {
+        let Ok(response) = http_agent(Duration::from_secs(8))
+            .get(url)
+            .set("User-Agent", USER_AGENT)
+            .call()
+        else {
+            continue;
+        };
+        let Ok(text) = response.into_string() else {
+            continue;
+        };
+        let value = text.trim();
+        if value.parse::<std::net::IpAddr>().is_ok() {
+            return Some(value.to_string());
+        }
+    }
+    None
+}
+
 pub(crate) fn run_diagnostics() {
     if DIAGNOSTICS_RUNNING.swap(true, Ordering::AcqRel) {
         return;
@@ -957,6 +982,8 @@ pub(crate) fn run_diagnostics() {
     post_refresh();
     let cfg = gui().cfg.clone();
     let vpn = detect_vpn().unwrap_or_else(|| translate("не обнаружен"));
+    let proxy = detect_system_proxy().unwrap_or_else(|| translate("не обнаружен"));
+    let ip = public_ip().unwrap_or_else(|| translate("не определён"));
     let zapret = component_running(Component::Zapret, "");
     let tgws = component_running(Component::Tgws, &file_name_of(&cfg.tgws_file_path));
     let state = |running| translate(if running { "работает" } else { "остановлен" });
@@ -965,6 +992,8 @@ pub(crate) fn run_diagnostics() {
         format!("zapret: {}", state(zapret)),
         format!("tgwsproxy: {}", state(tgws)),
         format!("VPN: {vpn}"),
+        format!("Прокси: {proxy}"),
+        format!("Внешний IP: {ip}"),
         format!("{}: {policy}", translate("Пауза zapret при VPN")),
     ];
     lines.extend(roblox::diagnose_images());
