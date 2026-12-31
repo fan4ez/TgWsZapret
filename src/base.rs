@@ -857,6 +857,12 @@ pub(crate) fn start_selected(cfg: &SavedConfig) -> StartOutcome {
         if !Path::new(&cfg.zapret_bat_path).is_file() {
             return start_failed(format!("Не найден батник zapret: {}", cfg.zapret_bat_path));
         }
+        let zapret_root = work_dir_for(&cfg.default_dir, &cfg.zapret_bat_path);
+        if zapret_root.is_dir() {
+            if let Err(error) = ensure_extra_hosts(&zapret_root) {
+                log(&format!("Не удалось обновить списки Discord и SoundCloud: {error}"));
+            }
+        }
     }
 
     if cfg.use_tgws {
